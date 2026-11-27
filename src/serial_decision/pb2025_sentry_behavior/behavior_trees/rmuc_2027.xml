@@ -13,7 +13,7 @@
                     v_yaw="0"
                     v_x="0"
                     duration="0"
-                    topic_name="cmd_vel"/>
+                    topic_name="cmd_vel_nav2_input"/>
       <KeepRunningUntilFailure>
         <AlwaysSuccess/>
       </KeepRunningUntilFailure>
@@ -72,7 +72,7 @@
                           v_yaw="0"
                           v_x="0"
                           duration="0"
-                          topic_name="cmd_vel"/>
+                          topic_name="cmd_vel_nav2_input"/>
             <WaitDuration duration_sec="{wait_sec}"/>
             <NextWaypoint loop="true"
                           total_waypoints="{total}"
@@ -97,7 +97,7 @@
                             v_yaw="0"
                             v_x="0"
                             duration="0"
-                            topic_name="cmd_vel"/>
+                            topic_name="cmd_vel_nav2_input"/>
             </ForceFailure>
           </Fallback>
           <ReactiveFallback>
@@ -119,7 +119,7 @@
                                    vision_data="{@vision_string_data}"
                                    robot_status="{@referee_robotStatus}"/>
               <SubTree ID="patrol"
-                       _autoremap="true"/>
+                       _autoremap="false"/>
             </ReactiveSequence>
             <ReactiveSequence>
               <IsRfidDetected ally_supply_point="true"
@@ -132,7 +132,7 @@
                             v_yaw="0"
                             v_x="0"
                             duration="0"
-                            topic_name="cmd_vel"/>
+                            topic_name="cmd_vel_nav2_input"/>
               <RetryUntilSuccess>
                 <IsStatusOK ammo_min="100"
                             hp_min="400"
@@ -145,7 +145,7 @@
                                    vision_data="{@vision_string_data}"
                                    robot_status="{@referee_robotStatus}"/>
               <SubTree ID="go_home"
-                       _autoremap="true"/>
+                       _autoremap="false"/>
             </ReactiveSequence>
           </ReactiveFallback>
         </ReactiveSequence>

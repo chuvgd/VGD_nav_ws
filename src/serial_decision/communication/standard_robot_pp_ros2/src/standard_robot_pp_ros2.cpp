@@ -5,7 +5,6 @@
 
 #include "standard_robot_pp_ros2/crc8_crc16.hpp"
 #include "standard_robot_pp_ros2/packet_typedef.hpp"
-#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 #define USB_NOT_OK_SLEEP_TIME 1000   // (ms)
 #define USB_PROTECT_SLEEP_TIME 1000  // (ms)
@@ -24,20 +23,9 @@ StandardRobotPpRos2Node::StandardRobotPpRos2Node(const rclcpp::NodeOptions & opt
 
   getParams();
   createPublisher();
-  {
-    std::lock_guard<std::mutex> lock(send_robot_cmd_data_mutex_);
-    send_robot_cmd_data_ = {};
-    send_robot_cmd_data_.frame_header.sof = SOF_SEND;
-    send_robot_cmd_data_.frame_header.id = ID_ROBOT_CMD;
-    send_robot_cmd_data_.frame_header.len = sizeof(SendRobotCmdData) - 6;
-    send_robot_cmd_data_.time_stamp = 0;
-    send_robot_cmd_data_.data.speed_vector.vx = 0;
-    send_robot_cmd_data_.data.speed_vector.vy = 0;
-    send_robot_cmd_data_.data.speed_vector.wz = 0;
-    send_robot_cmd_data_.data.sentry_info.robot_posture = 3;
-    crc8::append_CRC8_check_sum(
-      reinterpret_cast<uint8_t *>(&send_robot_cmd_data_), sizeof(HeaderFrame));
-  }
+  send_robot_cmd_data_.frame_header.sof = SOF_SEND;
+  send_robot_cmd_data_.frame_header.id = ID_ROBOT_CMD;
+  send_robot_cmd_data_.data.sentry_info.robot_posture = 3;
   createSubscription();
 
   serial_port_protect_thread_ = std::thread(&StandardRobotPpRos2Node::serialPortProtect, this);
@@ -80,6 +68,11 @@ void StandardRobotPpRos2Node::createPublisher()
     this->create_publisher<pb_rm_interfaces::msg::RfidStatus>("referee/rfid_status", 10);
   robot_status_pub_ =
     this->create_publisher<pb_rm_interfaces::msg::RobotStatus>("referee/robot_status", 10);
+
+  if (tunnel_enabled_) {
+    tunnel_fold_status_pub_ = create_publisher<pb_rm_interfaces::msg::TunnelFoldStatus>(
+      "tunnel/fold_status", 10);
+  }
 }
 
 void StandardRobotPpRos2Node::createSubscription()
@@ -89,10 +82,17 @@ void StandardRobotPpRos2Node::createSubscription()
     std::bind(&StandardRobotPpRos2Node::cmdVelCallback, this, std::placeholders::_1));
   cmd_posture_sub_ = this->create_subscription<pb_rm_interfaces::msg::SentryPosture>(
     "/cmd/sentry_posture", 10,std::bind(&StandardRobotPpRos2Node::cmdPostureCallback, this,std::placeholders::_1));  //订阅ros消息然后进行解码处理通过串口发送给下位机
+  if (tunnel_enabled_) {
+    tunnel_command_sub_ = create_subscription<pb_rm_interfaces::msg::TunnelCommand>(
+      "tunnel/command", 10,
+      std::bind(&StandardRobotPpRos2Node::tunnelCommandCallback, this, std::placeholders::_1));
+  }
 }
 
 void StandardRobotPpRos2Node::getParams()
 {
+  tunnel_enabled_ = declare_parameter("tunnel_enabled", false);
+
   using FlowControl = drivers::serial_driver::FlowControl;
   using Parity = drivers::serial_driver::Parity;
   using StopBits = drivers::serial_driver::StopBits;
@@ -324,6 +324,9 @@ void StandardRobotPpRos2Node::receiveData()
         case ID_ROBOT_STATUS:
           expected_frame_size = sizeof(ReceiveRobotStatus);
           break;
+        case ID_TUNNEL_FOLD_STATUS:
+          expected_frame_size = sizeof(ReceiveTunnelFoldStatus);
+          break;
         default:
           RCLCPP_WARN(get_logger(), "Invalid id: %d", header_frame.id);
           continue;
@@ -363,6 +366,12 @@ void StandardRobotPpRos2Node::receiveData()
         case ID_ROBOT_STATUS: {
           ReceiveRobotStatus robot_status_data = fromVector<ReceiveRobotStatus>(data_buf);
           publishRobotStatus(robot_status_data);
+        } break;
+        case ID_TUNNEL_FOLD_STATUS: {
+          if (tunnel_enabled_) {
+            ReceiveTunnelFoldStatus tunnel_fold_status_data = fromVector<ReceiveTunnelFoldStatus>(data_buf);
+            publishTunnelFoldStatus(tunnel_fold_status_data);
+          }
         } break;
         default: break;
       }
@@ -451,6 +460,16 @@ void StandardRobotPpRos2Node::publishRobotStatus(ReceiveRobotStatus & robot_stat
   robot_status_pub_->publish(msg);
 }
 
+void StandardRobotPpRos2Node::publishTunnelFoldStatus(ReceiveTunnelFoldStatus & tunnel_fold_status)
+{
+  pb_rm_interfaces::msg::TunnelFoldStatus msg;
+
+  msg.request_id = tunnel_fold_status.request_id;
+  msg.folded = tunnel_fold_status.folded;
+
+  tunnel_fold_status_pub_ -> publish(msg);
+}
+
 /********************************************************/
 /* Send data                                            */
 /********************************************************/
@@ -468,21 +487,23 @@ void StandardRobotPpRos2Node::sendData()
     }
 
     try {
-      SendRobotCmdData packet_snapshot;
-      {
-        std::lock_guard<std::mutex> lock(send_robot_cmd_data_mutex_);
-        packet_snapshot = send_robot_cmd_data_;
-      }
-      crc16::append_CRC16_check_sum(
-        reinterpret_cast<uint8_t *>(&packet_snapshot), sizeof(SendRobotCmdData));
-      std::vector<uint8_t> send_robot_cmd_data = toVector(packet_snapshot);
-      serial_driver_->port()->send(send_robot_cmd_data);
+      serial_driver_->port()->send(makeRobotCommand());
     } catch (const std::exception & ex) {
       RCLCPP_ERROR(get_logger(), "Error sending data: %s", ex.what());
       is_usb_ok_ = false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+}
+
+std::vector<uint8_t> StandardRobotPpRos2Node::makeRobotCommand()
+{
+  SendRobotCmdData packet;
+  {
+    std::lock_guard<std::mutex> lock(send_robot_cmd_data_mutex_);
+    packet = send_robot_cmd_data_;
+  }
+  return encodeRobotCommand(packet, tunnel_enabled_);
 }
 
 void StandardRobotPpRos2Node::cmdPostureCallback(
@@ -498,6 +519,14 @@ void StandardRobotPpRos2Node::cmdVelCallback(const geometry_msgs::msg::Twist::Sh
   send_robot_cmd_data_.data.speed_vector.vx = msg->linear.x;
   send_robot_cmd_data_.data.speed_vector.vy = msg->linear.y;
   send_robot_cmd_data_.data.speed_vector.wz = msg->angular.z;
+}
+
+void StandardRobotPpRos2Node::tunnelCommandCallback(
+  const pb_rm_interfaces::msg::TunnelCommand & msg)
+{
+  std::lock_guard<std::mutex> lock(send_robot_cmd_data_mutex_);
+  send_robot_cmd_data_.request_id = msg.request_id;
+  send_robot_cmd_data_.fold_gimbal = msg.fold_gimbal ? 1 : 0;
 }
 
 }  // namespace standard_robot_pp_ros2

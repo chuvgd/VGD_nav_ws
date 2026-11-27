@@ -54,9 +54,7 @@ SentryBehaviorServer::SentryBehaviorServer(const rclcpp::NodeOptions & options)
       globalBlackboard()->set("vision_received_at", std::chrono::steady_clock::now());
     });
   subscriptions_.push_back(vision_sub);
-  // 订阅 cmd_vel 用于检查速度是否为零
   subscribe<geometry_msgs::msg::Twist>("cmd_vel", "cmd_vel");
-
   auto costmap_qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable();//rclcpp::KeepLast(1)：队列深度为1；transient_local()：暂时保留/本地持久化；reliable()：可靠传递--必须把消息传到
   subscribe<nav_msgs::msg::OccupancyGrid>(
     "global_costmap/costmap", "nav_globalCostmap", costmap_qos);//订阅话题，把收到的话题的数据传入全局的黑板的键中--字典键值对模式

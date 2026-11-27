@@ -19,6 +19,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/referee/RobotStatus.msg"
 
   "msg/SentryPosture.msg"
+  "msg/TunnelCommand.msg"
+  "msg/TunnelFoldStatus.msg"
+  "msg/TunnelZone.msg"
 
   DEPENDENCIES
     geometry_msgs

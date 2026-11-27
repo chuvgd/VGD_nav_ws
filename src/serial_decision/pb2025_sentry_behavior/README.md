@@ -54,6 +54,33 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=release
 ros2 launch pb2025_sentry_behavior pb2025_sentry_behavior_launch.py
 ```
 
+### 2.5 实车过洞
+
+串口固件支持[折叠协议](../communication/standard_robot_pp_ros2/README.md#34-过洞折叠协议)后，
+在实车 `node_params.yaml` 中同时将 `pb2025_sentry_behavior_server` 和
+`standard_robot_pp_ros2` 的 `tunnel_enabled` 设为 `true`，再用 `Nav_all.sh` 启动。
+区域监视独立于行为树 tick，默认检查 `VGD.yaml` 中的 `hole1` 至 `hole4`。
+
+1. **前视减速**：把控制器的 `local_plan` 按消息时间转换到 `map`，检查车体参考点起算的前
+   `tunnel_lookahead`（默认 1.80 m，沿路径量取）与 `hole` 是否线段相交。相交即按
+   `tunnel_ramp_ms`（默认 200 ms）收速度。前视范围内无有效路径时保守触发；进入
+   `tunnel_guard_margin`（默认 0.60 m）而尚未折叠放行时，直接输出零速度。
+2. **停车折叠**：里程计平移速度持续低于 `tunnel_stop_linear_speed`
+   达 `tunnel_stop_dwell_ms` 后，才发折叠请求；不以角速度作为停稳条件。里程计无效、
+   过期或没收到本轮折叠到位回执都不放行。放行后按斜坡恢复到 Nav2 正常平移速度，洞内不额外限速。
+   过洞互锁只缩放平移速度，`wz` 指令原样发给下位机；云台/旋转控制不参与上位机过洞停稳判定。
+3. **确认净空**：越过 `tunnel_exit_margin`（默认 0.65 m），且前方无过洞请求持续
+   `tunnel_exit_dwell_ms` 后展开，不停车、不等展开回执；重规划抖动不会立即解除保护。
+
+Nav2 在互锁期间暂停进度超时，原导航目标不变。定位或区域消息丢失时，互锁超时后停止输出运动
+指令，不自动展开。上述参数是低速联调初值，不保证实车停在梁前。需核对实际 `local_plan` 能提前
+覆盖入口，并低速验证两向停车余量和展开扫掠净空；必要时加大前视或降低接近速度。
+
+要接上已有的前压和巡逻流程，把 `target_tree` 设为 `rmuc_2027`，将 `entry_goal`
+设为洞外、中央高地 `pursuit1` 内的目标点，并配置 `patrol_waypoint_file` 和 `home_goal`。
+现有主树到达入口目标后进入巡逻，在 `pursuit1` 内沿用已有追击逻辑。过洞互锁不会给 Nav2
+强制选洞；联调时应确认到 `entry_goal` 的实际规划路径经过预期的 `hole`。
+
 ## 3. Behaviors
 
 ### 3.1 Action

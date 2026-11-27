@@ -1,10 +1,10 @@
 #ifndef STANDARD_ROBOT_PP_ROS2__STANDARD_ROBOT_PP_ROS2_HPP_
 #define STANDARD_ROBOT_PP_ROS2__STANDARD_ROBOT_PP_ROS2_HPP_
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "example_interfaces/msg/float64.hpp"
@@ -16,9 +16,12 @@
 #include "pb_rm_interfaces/msg/rfid_status.hpp"
 #include "pb_rm_interfaces/msg/robot_status.hpp"
 #include "pb_rm_interfaces/msg/sentry_posture.hpp"
+#include "pb_rm_interfaces/msg/tunnel_command.hpp"
+#include "pb_rm_interfaces/msg/tunnel_fold_status.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "serial_driver/serial_driver.hpp"
 #include "standard_robot_pp_ros2/packet_typedef.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/string.hpp"
 
 namespace standard_robot_pp_ros2
@@ -31,7 +34,7 @@ public:
   ~StandardRobotPpRos2Node() override;
 
 private:
-  bool is_usb_ok_;
+  std::atomic<bool> is_usb_ok_{false};
   bool debug_;
   std::unique_ptr<IoContext> owned_ctx_;
   std::string device_name_;
@@ -47,12 +50,15 @@ private:
   rclcpp::Publisher<pb_rm_interfaces::msg::GameStatus>::SharedPtr game_status_pub_;
   rclcpp::Publisher<pb_rm_interfaces::msg::RfidStatus>::SharedPtr rfid_status_pub_;
   rclcpp::Publisher<pb_rm_interfaces::msg::RobotStatus>::SharedPtr robot_status_pub_;
+  rclcpp::Publisher<pb_rm_interfaces::msg::TunnelFoldStatus>::SharedPtr tunnel_fold_status_pub_;
   // Subscribe
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
   rclcpp::Subscription<pb_rm_interfaces::msg::SentryPosture>::SharedPtr cmd_posture_sub_;
+  rclcpp::Subscription<pb_rm_interfaces::msg::TunnelCommand>::SharedPtr tunnel_command_sub_;
 
-  SendRobotCmdData send_robot_cmd_data_;
+  SendRobotCmdData send_robot_cmd_data_{};
   std::mutex send_robot_cmd_data_mutex_;
+  bool tunnel_enabled_ = false;
 
   void getParams();
   void createPublisher();
@@ -60,15 +66,18 @@ private:
   void receiveData();
   void sendData();
   void serialPortProtect();
+  std::vector<uint8_t> makeRobotCommand();
 
   void publishEventData(ReceiveEventData & data);
   void publishAllRobotHp(ReceiveAllRobotHpData & data);
   void publishGameStatus(ReceiveGameStatusData & data);
   void publishRfidStatus(ReceiveRfidStatus & data);
   void publishRobotStatus(ReceiveRobotStatus & data);
+  void publishTunnelFoldStatus(ReceiveTunnelFoldStatus & data);
 
   void cmdPostureCallback(const pb_rm_interfaces::msg::SentryPosture::SharedPtr msg);
   void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
+  void tunnelCommandCallback(const pb_rm_interfaces::msg::TunnelCommand & msg);
 
   float last_hp_ = 0;
   bool has_last_hp_ = false;

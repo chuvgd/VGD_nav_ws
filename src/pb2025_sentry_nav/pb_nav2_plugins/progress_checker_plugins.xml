@@ -1,0 +1,5 @@
+<library path="tunnel_progress_checker">
+  <class type="pb_nav2_plugins::TunnelProgressChecker" base_class_type="nav2_core::ProgressChecker">
+    <description>Preserves the active path while the tunnel interlock holds motion.</description>
+  </class>
+</library>

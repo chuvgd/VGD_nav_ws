@@ -22,6 +22,10 @@ ament_auto_add_library(layers SHARED
   src/layers/intensity_voxel_layer.cpp
 )
 
+ament_auto_add_library(tunnel_progress_checker SHARED NO_TARGET_LINK_LIBRARIES
+  src/behaviors/tunnel_progress_checker.cpp
+)
+
 if(BUILD_TESTING)
 set(ament_cmake_clang_format_CONFIG_FILE "${CMAKE_SOURCE_DIR}/.clang-format")
 find_package(ament_lint_auto REQUIRED)
@@ -33,6 +37,7 @@ find_package(ament_lint_auto REQUIRED)
 endif()
 
 pluginlib_export_plugin_description_file(nav2_core behavior_plugin.xml)
+pluginlib_export_plugin_description_file(nav2_core progress_checker_plugins.xml)
 pluginlib_export_plugin_description_file(nav2_costmap_2d costmap_plugins.xml)
 
 ament_auto_package()

@@ -1,6 +1,6 @@
 pb2025_sentry_behavior_server:
   ros__parameters:
-    use_sim_time: true
+    use_sim_time: False
     action_name: pb2025_sentry_behavior         # Optional
     tick_frequency: 5                          # Optional (defaults to 100 Hz)
     groot2_port: 1667                           # Optional (defaults to 1667)
@@ -9,9 +9,7 @@ pb2025_sentry_behavior_server:
     entry_goal: ""
     patrol_waypoint_file: ""
     home_goal: ""
-    semantic_map_file: "$(find-pkg-share pb2025_sentry_behavior)/semanticregions/VGD.yaml"
     allowed_regions: [pursuit1]
-    semantic_robot_frame: chassis
     semantic_enabled: true
 
     plugins:
@@ -31,5 +29,27 @@ pb2025_sentry_behavior_server:
 
 pb2025_sentry_behavior_client:
   ros__parameters:
-    use_sim_time: true
+    use_sim_time: False
     target_tree: test_pursuit
+
+pb2025_sentry_tunnel_decision:
+  ros__parameters:
+    use_sim_time: False
+    tunnel_enabled: true
+    input_cmd_vel_topic: cmd_vel_nav2_input
+    output_cmd_vel_topic: cmd_vel
+    tunnel_command_topic: tunnel/command
+    tunnel_fold_status_topic: tunnel/fold_status
+    tunnel_holding_topic: tunnel/holding
+    tunnel_odom_topic: odometry
+    tunnel_path_topic: local_plan
+    semantic_map_file: "$(find-pkg-share pb2025_sentry_behavior)/semanticregions/VGD.yaml"
+    semantic_robot_frame: chassis
+    tunnel_regions: [hole1, hole2, hole3, hole4]
+    tunnel_ramp_ms: 200
+    tunnel_stop_dwell_ms: 200
+    tunnel_exit_dwell_ms: 200
+    tunnel_stop_linear_speed: 0.03
+    tunnel_exit_margin: 0.65
+    tunnel_guard_margin: 0.60
+    tunnel_lookahead: 1.80

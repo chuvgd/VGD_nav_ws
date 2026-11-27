@@ -5,3 +5,4 @@ standard_robot_pp_ros2:
     flow_control: none
     parity: none
     stop_bits: "1"
+    tunnel_enabled: true

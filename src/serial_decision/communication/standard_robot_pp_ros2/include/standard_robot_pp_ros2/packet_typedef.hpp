@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "standard_robot_pp_ros2/crc8_crc16.hpp"
+
 namespace standard_robot_pp_ros2
 {
 const uint8_t SOF_RECEIVE = 0x5A;
@@ -17,6 +19,7 @@ const uint8_t ID_ALL_ROBOT_HP = 0x06;
 const uint8_t ID_GAME_STATUS = 0x07;
 const uint8_t ID_RFID_STATUS = 0x0A;
 const uint8_t ID_ROBOT_STATUS = 0x0B;
+const uint8_t ID_TUNNEL_FOLD_STATUS = 0x0C;
 // Send
 // 在 packet_typedef.hpp 的 "Send" 注释区域添加
 const uint8_t ID_ROBOT_CMD = 0x01;
@@ -137,6 +140,18 @@ struct ReceiveRobotStatus
   uint16_t crc;
 } __attribute__((packed));
 
+// 机器人云台折叠反馈包
+struct ReceiveTunnelFoldStatus
+{
+  HeaderFrame frame_header;
+
+  uint32_t request_id;
+
+  uint8_t folded;
+
+  uint16_t checksum;
+} __attribute__((packed));
+
 /********************************************************/
 /* Send data                                            */
 /********************************************************/
@@ -145,7 +160,7 @@ struct SendRobotCmdData
 {
   HeaderFrame frame_header;
 
-  uint32_t time_stamp;
+  uint32_t request_id;
 
   struct
   {
@@ -161,6 +176,8 @@ struct SendRobotCmdData
       uint8_t robot_posture;
     }__attribute__((packed)) sentry_info;
   } __attribute__((packed)) data;
+
+  uint8_t fold_gimbal;
 
   uint16_t checksum;
 } __attribute__((packed));
@@ -189,6 +206,17 @@ inline std::vector<uint8_t> toVector(const T & data)
     reinterpret_cast<const uint8_t *>(&data), reinterpret_cast<const uint8_t *>(&data) + sizeof(T),
     packet.begin());
   return packet;
+}
+
+inline std::vector<uint8_t> encodeRobotCommand(SendRobotCmdData command, bool tunnel_enabled)
+{
+  const auto frame_size = sizeof(command) - (tunnel_enabled ? 0 : sizeof(command.fold_gimbal));
+  command.frame_header.len = frame_size - sizeof(HeaderFrame) - sizeof(command.checksum);
+  auto frame = toVector(command);
+  frame.resize(frame_size);
+  crc8::append_CRC8_check_sum(frame.data(), sizeof(HeaderFrame));
+  crc16::append_CRC16_check_sum(frame.data(), frame.size());
+  return frame;
 }
 
 }  // namespace standard_robot_pp_ros2

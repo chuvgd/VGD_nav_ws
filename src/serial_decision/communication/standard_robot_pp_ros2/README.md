@@ -93,7 +93,7 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 |字段|长度 (Byte)|备注|
 |:-:|:-:|:-:|
 |frame_header|4|帧头|
-|time_stamp|4|时间戳（基于下位机运行时间）|
+|request_id|4|折叠事务编号（发送控制帧）；接收帧按各自协议定义|
 |data|n|数据段|
 |checksum|2|校验码|
 
@@ -109,6 +109,22 @@ colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release
 ### 3.3 data 数据段内容
 
 详见飞书文档 [上下位机串口通信数据包](https://aafxu50hc35.feishu.cn/docx/HRh5dOjrMor4maxi3Xscvff6nCh?from=from_copylink)
+
+### 3.4 过洞折叠协议
+
+`tunnel_enabled` 默认为 `false`，保留旧 `0x01` 帧（`len=17`，总长 23 字节）。
+开启后仍使用同一个 `SendRobotCmdData` 和 `id=0x01`，仅在 `robot_posture` 后、CRC16 前
+追加 `uint8_t fold_gimbal`（`len=18`，总长 24 字节）。发送帧原有 4 字节字段作为
+`request_id`（小端 `uint32_t`），由决策节点生成并在同一折叠/展开事务中保持不变，
+不再写入时间戳。过洞互锁只调整平移指令，有效的 `wz` 仍原样发送；本车下位机不执行该旋转指令。
+
+- `fold_gimbal=1` 请求折叠。下位机应把重复帧当作同一状态请求，不重复触发动作；机械折叠到位后，
+  回复 `id=0x0C`、`len=5`，载荷依次是原样回显的 `uint32_t request_id` 和 `uint8_t folded=1`。
+  未到位时不得回 `1`；若本轮已确认后失去折叠状态，可回同一请求号的 `folded=0` 重新锁车。
+- `fold_gimbal=0`（请求号非零）请求展开，不需要回复。展开与正常底盘速度可以在同一帧发送。
+- 串口节点只做 ROS 命令与串口帧的映射，并将 `0x0C` 反馈发布至 `tunnel/fold_status`；区域判定、
+  编号生成、停车等待及速度门控由独立决策节点完成。`tunnel_enabled` 默认关闭。
+- 收发仍使用原 CRC8 帧头校验及 CRC16 整帧校验。上下位机需要对齐上述增量协议后再启用。
 
 ## 4. 致谢
 

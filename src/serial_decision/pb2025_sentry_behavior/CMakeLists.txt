@@ -26,6 +26,10 @@ find_package(yaml-cpp REQUIRED)
 ###########
 
 ament_auto_add_executable(pb2025_sentry_behavior_server src/pb2025_sentry_behavior_server.cpp)
+target_link_libraries(pb2025_sentry_behavior_server yaml-cpp)
+
+ament_auto_add_executable(pb2025_sentry_tunnel_decision src/pb2025_sentry_tunnel_decision.cpp)
+target_link_libraries(pb2025_sentry_tunnel_decision yaml-cpp)
 
 ament_auto_add_library(action_client SHARED
   src/pb2025_sentry_behavior_client.cpp
@@ -108,6 +112,13 @@ endforeach()
 #############
 
 if(BUILD_TESTING)
+  # find_package(ament_cmake_gtest REQUIRED)
+  # ament_add_gtest(tunnel_approach_test tests/tunnel_approach_test.cpp)
+  # target_include_directories(tunnel_approach_test PRIVATE include)
+  # target_compile_definitions(tunnel_approach_test PRIVATE TUNNEL_TEST_MAP="${CMAKE_CURRENT_SOURCE_DIR}/semanticregions/VGD.yaml")
+  # target_link_libraries(tunnel_approach_test yaml-cpp)
+  # ament_add_gtest(tunnel_interlock_test tests/tunnel_interlock_test.cpp)
+  # target_include_directories(tunnel_interlock_test PRIVATE include)
   # find_package(ament_cmake_gtest REQUIRED)
   # ament_add_gtest(semantic_regions_test test/semantic_regions_test.cpp)
   # target_include_directories(semantic_regions_test PRIVATE include)
