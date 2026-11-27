@@ -36,7 +36,6 @@
                      waypoints="{waypoints}"
                      frame_id="map"
                      waypoint_file="{@patrol_waypoint_file}"/>
-      <Script code="wp_idx:=0"/>
       <KeepRunningUntilFailure>
         <ReactiveFallback>
           <ReactiveSequence>

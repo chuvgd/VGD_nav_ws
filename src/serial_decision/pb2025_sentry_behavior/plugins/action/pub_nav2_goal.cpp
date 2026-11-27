@@ -73,8 +73,3 @@ BT::PortsList PubNav2GoalAction::providedPorts()
 CreateRosNodePlugin(pb2025_sentry_behavior::PubNav2GoalAction, "PubNav2Goal");//注册插件
 //告诉行为树工厂：“有一个叫 PubNav2Goal 的节点，对应的 C++ 类是 pb2025_sentry_behavior::PubNav2GoalAction”
 //这样你在 XML 里写 <PubNav2Goal .../> 时，程序才知道要实例化这个类--xml描述文件实际上是去实例化这个类
-
-
-
-//只有发点操作，setMessage()填充消息然后返回true然后父类RosTopicPubNode拿着msg去执行发布操作（父类 RosTopicPubNode 会自动创建 ROS 发布者）
-//留坑，整个行为树流程梳理，从写入黑板值开始到端口拿到黑板值，最后实现逻辑

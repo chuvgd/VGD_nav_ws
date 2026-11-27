@@ -45,6 +45,7 @@ BT::NodeStatus IsInSemanticRegion::tick()
     if (!valid_) return BT::NodeStatus::FAILURE;
 
     try {
+      // 最新可用的坐标变换
       const auto pose = tf_buffer_.lookupTransform("map", frame_, tf2::TimePointZero);
 
       return regions_.contains(pose.transform.translation.x, pose.transform.translation.y) ?

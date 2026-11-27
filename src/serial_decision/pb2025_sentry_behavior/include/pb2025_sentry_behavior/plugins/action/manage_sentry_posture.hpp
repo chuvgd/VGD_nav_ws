@@ -30,8 +30,6 @@ private:
   rclcpp::Node::SharedPtr node_;
 
   rclcpp::Publisher<pb_rm_interfaces::msg::SentryPosture>::SharedPtr publisher_;
-  
-  uint8_t last_posture_ = 0;
 };
 
 }  // namespace pb2025_sentry_behavior

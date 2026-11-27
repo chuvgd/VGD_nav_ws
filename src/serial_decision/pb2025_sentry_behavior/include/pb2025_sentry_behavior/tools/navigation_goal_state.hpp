@@ -35,19 +35,24 @@ inline bool shouldPublishNavigationGoal(
   BT::Blackboard & blackboard, const geometry_msgs::msg::PoseStamped & goal,
   bool only_if_changed)
 {
+  // 全局黑板指针
   auto * root = blackboard.rootBlackboard();
 
   geometry_msgs::msg::PoseStamped previous;
   
+  // get函数读取全局黑板键名的内容并传入到previous变量中
+  // 和传入的goal进行对比
   const bool same = root->get(kPublishedNavigationGoal, previous) &&
                     sameNavigationGoal(previous, goal);
   if (only_if_changed && same) {
     return false;
   }
+  // 设置黑板键值，将黑板键写入goal值
   root->set(kPublishedNavigationGoal, goal);
   return true;
 }
 
+// 清理黑板键和黑板键值
 inline void clearPublishedNavigationGoal(BT::Blackboard & blackboard)
 {
   blackboard.rootBlackboard()->unset(kPublishedNavigationGoal);
