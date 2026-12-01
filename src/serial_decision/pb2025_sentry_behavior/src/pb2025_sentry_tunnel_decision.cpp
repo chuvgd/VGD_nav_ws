@@ -194,6 +194,10 @@ std::optional<TunnelInterlock::Zone> SentryTunnelDecision::updateTunnelRegion(
       !std::isfinite(position.x) || !std::isfinite(position.y))
     {
       tunnel_approach_.interruptClearance();
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Tunnel TF map <- %s is stale or invalid (age %.3f s)",
+        tunnel_robot_frame_.c_str(), age.seconds());
       return std::nullopt;
     }
 
@@ -203,6 +207,11 @@ std::optional<TunnelInterlock::Zone> SentryTunnelDecision::updateTunnelRegion(
       position.x, position.y, 0.0, tunnel_lookahead_);
     const auto intersection = within_lookahead ?
       tunnelPathIntersects({position.x, position.y}, now_time, path) : std::optional<bool>(false);
+    if (!guarded && !intersection.has_value()) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Near a tunnel with no usable local path; treating it as an approach");
+    }
     const bool approach = guarded || intersection.value_or(true);
     const bool clear = !tunnel_regions_.contains(
       position.x, position.y, 0.0, tunnel_exit_margin_);
