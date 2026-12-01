@@ -32,25 +32,22 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
   }
 
   const auto ramp_ms = declare_parameter("tunnel_ramp_ms", 200);
-  const auto stop_dwell_ms = declare_parameter("tunnel_stop_dwell_ms", 200);
+  const auto stop_dwell_ms = declare_parameter("tunnel_stop_dwell_ms", 500);
   const auto exit_dwell_ms = declare_parameter("tunnel_exit_dwell_ms", 200);
-  tunnel_odom_topic_ = declare_parameter<std::string>("tunnel_odom_topic", "odometry");
   tunnel_path_topic_ = declare_parameter<std::string>("tunnel_path_topic", "local_plan");
   tunnel_robot_frame_ = declare_parameter<std::string>("semantic_robot_frame", "chassis");
   const auto semantic_map_file = declare_parameter<std::string>("semantic_map_file", "");
   const auto tunnel_regions = declare_parameter<std::vector<std::string>>(
     "tunnel_regions", {"hole1", "hole2", "hole3", "hole4"});
-  tunnel_stop_linear_speed_ = declare_parameter("tunnel_stop_linear_speed", 0.03);
   tunnel_exit_margin_ = declare_parameter("tunnel_exit_margin", 0.65);
   tunnel_guard_margin_ = declare_parameter("tunnel_guard_margin", 0.60);
   tunnel_lookahead_ = declare_parameter("tunnel_lookahead", 1.80);
 
   // 防御性编程
   if (ramp_ms <= 0 || stop_dwell_ms <= 0 || exit_dwell_ms <= 0 ||
-    tunnel_odom_topic_.empty() || tunnel_path_topic_.empty() || tunnel_robot_frame_.empty() ||
+    tunnel_path_topic_.empty() || tunnel_robot_frame_.empty() ||
     tunnel_command_topic_.empty() || tunnel_fold_status_topic_.empty() ||
-    tunnel_holding_topic_.empty() || !std::isfinite(tunnel_stop_linear_speed_) ||
-    tunnel_stop_linear_speed_ <= 0.0 || !std::isfinite(tunnel_exit_margin_) ||
+    tunnel_holding_topic_.empty() || !std::isfinite(tunnel_exit_margin_) ||
     !std::isfinite(tunnel_guard_margin_) || !std::isfinite(tunnel_lookahead_) ||
     tunnel_guard_margin_ <= 0.0 || tunnel_exit_margin_ < tunnel_guard_margin_ ||
     tunnel_lookahead_ < tunnel_exit_margin_)
@@ -77,10 +74,6 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
   tunnel_zone_pub_ = create_publisher<pb_rm_interfaces::msg::TunnelZone>("tunnel/zone", 10);
   // 发布hold话题和nav2自定义插件进行联动
   tunnel_holding_pub_ = create_publisher<std_msgs::msg::Bool>(tunnel_holding_topic_, 10);
-  // 订阅里程计话题检测速度是否是减速到规定小速度
-  odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-    tunnel_odom_topic_, rclcpp::SensorDataQoS().keep_last(1),
-    std::bind(&SentryTunnelDecision::odometryCallback, this, std::placeholders::_1));
   // 订阅局部路径规划的路径话题
   path_sub_ = create_subscription<nav_msgs::msg::Path>(
     tunnel_path_topic_, rclcpp::SensorDataQoS().keep_last(1),
@@ -105,32 +98,6 @@ void SentryTunnelDecision::pathCallback(const nav_msgs::msg::Path::ConstSharedPt
 {
   std::lock_guard<std::mutex> lock(mutex_);
   latest_path_ = msg;
-}
-
-void SentryTunnelDecision::odometryCallback(const nav_msgs::msg::Odometry & msg)
-{
-  const rclcpp::Time stamp(msg.header.stamp);
-  const auto age = (now() - stamp).seconds();
-  const auto & twist = msg.twist.twist;
-  const auto & covariance = msg.twist.covariance;
-  const double linear = std::hypot(twist.linear.x, twist.linear.y);
-  const auto known = [](double value) {
-      return std::isfinite(value) && value >= 0.0 && value < 1e6;
-    };
-  const bool valid = stamp.nanoseconds() > 0 && age >= -0.05 && age <= 0.15 &&
-    std::isfinite(linear) && known(covariance[0]) && known(covariance[7]);
-
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!valid || stamp.nanoseconds() < odom_stamp_) {
-    odom_at_ = TunnelInterlock::TimePoint::min();
-    odom_stamp_ = 0;
-    stopped_ = false;
-  } else if (stamp.nanoseconds() != odom_stamp_) {
-    odom_stamp_ = stamp.nanoseconds();
-    odom_at_ = TunnelInterlock::Clock::now();
-    stopped_ = linear <= tunnel_stop_linear_speed_;
-  }
-  tunnel_interlock_.observeMotion(stopped_);
 }
 
 void SentryTunnelDecision::foldStatusCallback(
@@ -264,7 +231,7 @@ void SentryTunnelDecision::timerCallback()
       tunnel_interlock_.receiveRegion(*zone, now_steady);
     }
     command = tunnel_interlock_.tick(
-      now_steady, tunnel_ramp_, odom_at_, stopped_, tunnel_stop_dwell_);
+      now_steady, tunnel_ramp_, tunnel_stop_dwell_);
   }
 
   if (!cmd_fresh) {
@@ -277,6 +244,15 @@ void SentryTunnelDecision::timerCallback()
   } else {
     input.linear.x *= command.velocity_scale;
     input.linear.y *= command.velocity_scale;
+  }
+
+  const bool commanded_stopped = zone.has_value() && cmd_fresh &&
+    std::isfinite(input.linear.x) &&
+    std::isfinite(input.linear.y) &&
+    input.linear.x == 0.0 && input.linear.y == 0.0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tunnel_interlock_.observeCommandedVelocity(commanded_stopped, now_steady);
   }
 
   pb_rm_interfaces::msg::TunnelCommand command_msg;
