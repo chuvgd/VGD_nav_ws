@@ -12,6 +12,7 @@
 #include "pb_rm_interfaces/msg/tunnel_command.hpp"
 #include "pb_rm_interfaces/msg/tunnel_fold_status.hpp"
 #include "pb_rm_interfaces/msg/tunnel_zone.hpp"
+#include "visualization_msgs/msg/marker_array.hpp"
 #include "pb2025_sentry_behavior/tools/semantic_regions.hpp"
 #include "pb2025_sentry_behavior/tools/tunnel_approach.hpp"
 #include "pb2025_sentry_behavior/tools/tunnel_interlock.hpp"
@@ -40,10 +41,12 @@ private:
   std::optional<TunnelInterlock::Zone> updateTunnelRegion(
     const rclcpp::Time & now, const nav_msgs::msg::Path::ConstSharedPtr & path);
   void publishPassThrough(const geometry_msgs::msg::Twist & input, bool fresh);
+  void publishTunnelRegions();
 
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr output_cmd_vel_pub_;
   rclcpp::Publisher<pb_rm_interfaces::msg::TunnelCommand>::SharedPtr tunnel_command_pub_;
   rclcpp::Publisher<pb_rm_interfaces::msg::TunnelZone>::SharedPtr tunnel_zone_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tunnel_regions_pub_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr tunnel_holding_pub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr input_cmd_vel_sub_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;

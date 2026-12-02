@@ -19,15 +19,21 @@ class SemanticRegions
 {
 public:
   using Point = std::pair<double, double>;
+  struct Region
+  {
+    std::string id;
+    std::vector<Point> points;
+  };
 
   bool load(const std::string & path, const std::vector<std::string> & selected, std::string & error);
   bool contains(
     double x, double y, double minimum_boundary_distance = 0.0,
     double outside_margin = 0.0) const;
   bool intersectsPath(Point start, const std::vector<Point> & path, double lookahead) const;
+  const std::vector<Region> & regions() const { return regions_; }
 
 private:
-  std::vector<std::vector<Point>> polygons_;
+  std::vector<Region> regions_;
 };
 
 // 从yaml中加载语义地图并返回bool
@@ -35,7 +41,7 @@ inline bool SemanticRegions::load(
   const std::string & path, const std::vector<std::string> & selected, std::string & error)
 {
   // clear()函数清空std::vector容器中所有的元素，使容器变空
-  polygons_.clear();
+  regions_.clear();
   try {
     const std::set<std::string> wanted(selected.begin(), selected.end());
 
@@ -45,7 +51,7 @@ inline bool SemanticRegions::load(
 
     std::set<std::string> found;
 
-    std::vector<std::vector<std::pair<double, double>>> polygons;
+    std::vector<Region> selected_regions;
 
     // 匿名函数逻辑：传入yaml中的id和点坐标进行多边形的存储
     auto add = [&](const std::string & id, std::vector<std::pair<double, double>> points) {
@@ -73,7 +79,7 @@ inline bool SemanticRegions::load(
       throw std::runtime_error("zero-area polygon: " + id);
 
       // 存入多边形，右值引用减少复制产生的开销
-      polygons.push_back(std::move(points));
+      selected_regions.push_back({id, std::move(points)});
     };
 
     // 检测是否是yaml文件类型
@@ -114,7 +120,7 @@ inline bool SemanticRegions::load(
     if (found != wanted) throw std::runtime_error("selected region ID not found");
 
     // 作为成员变量进行存储
-    polygons_ = std::move(polygons);
+    regions_ = std::move(selected_regions);
 
     // 清空字符串所有的字符，使字符串长度变成0
     error.clear();
@@ -141,7 +147,8 @@ inline bool SemanticRegions::contains(
 
   const double minimum_distance_squared = minimum_boundary_distance * minimum_boundary_distance;
 
-  for (const auto & polygon : polygons_) {
+  for (const auto & region : regions_) {
+    const auto & polygon = region.points;
     bool inside = false;
     bool on_boundary = false;
     // 初始化，防御性编程，double类型的正无穷大
@@ -215,7 +222,8 @@ inline bool SemanticRegions::intersectsPath(
 
     if (contains(end.first, end.second)) return true;
 
-    for (const auto & polygon : polygons_) {
+    for (const auto & region : regions_) {
+      const auto & polygon = region.points;
       for (size_t index = 0; index < polygon.size(); ++index) {
         const auto & edge_start = polygon[index];
 

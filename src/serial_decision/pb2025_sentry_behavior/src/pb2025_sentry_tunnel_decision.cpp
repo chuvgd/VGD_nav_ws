@@ -1,6 +1,7 @@
 #include "pb2025_sentry_behavior/pb2025_sentry_tunnel_decision.hpp"
 
 #include <cmath>
+#include <array>
 
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -72,6 +73,11 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
     tunnel_command_topic_, 10);
   // 发布隧道区域话题
   tunnel_zone_pub_ = create_publisher<pb_rm_interfaces::msg::TunnelZone>("tunnel/zone", 10);
+  rclcpp::QoS marker_qos(1);
+  marker_qos.transient_local();
+  tunnel_regions_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+    "tunnel/regions", marker_qos);
+  publishTunnelRegions();
   // 发布hold话题和nav2自定义插件进行联动
   tunnel_holding_pub_ = create_publisher<std_msgs::msg::Bool>(tunnel_holding_topic_, 10);
   // 订阅局部路径规划的路径话题
@@ -84,6 +90,63 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
     std::bind(&SentryTunnelDecision::foldStatusCallback, this, std::placeholders::_1));
   tunnel_tf_ = std::make_unique<tf2_ros::Buffer>(get_clock());
   tunnel_tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tunnel_tf_);
+}
+
+void SentryTunnelDecision::publishTunnelRegions()
+{
+  constexpr std::array<std::array<float, 3>, 4> colors{{
+    {{1.0F, 0.15F, 0.10F}}, {{0.10F, 0.80F, 1.0F}},
+    {{0.20F, 1.0F, 0.25F}}, {{1.0F, 0.75F, 0.10F}}}};
+  visualization_msgs::msg::MarkerArray markers;
+  int marker_id = 0;
+  for (size_t index = 0; index < tunnel_regions_.regions().size(); ++index) {
+    const auto & region = tunnel_regions_.regions()[index];
+    visualization_msgs::msg::Marker outline;
+    outline.header.frame_id = "map";
+    outline.header.stamp = now();
+    outline.ns = "tunnel_regions";
+    outline.id = marker_id++;
+    outline.type = visualization_msgs::msg::Marker::LINE_STRIP;
+    outline.action = visualization_msgs::msg::Marker::ADD;
+    outline.pose.orientation.w = 1.0;
+    outline.scale.x = 0.07;
+    outline.color.r = colors[index % colors.size()][0];
+    outline.color.g = colors[index % colors.size()][1];
+    outline.color.b = colors[index % colors.size()][2];
+    outline.color.a = 1.0;
+    for (const auto & point : region.points) {
+      geometry_msgs::msg::Point vertex;
+      vertex.x = point.first;
+      vertex.y = point.second;
+      vertex.z = 0.08;
+      outline.points.push_back(vertex);
+    }
+    outline.points.push_back(outline.points.front());
+    markers.markers.push_back(outline);
+
+    visualization_msgs::msg::Marker label;
+    label.header = outline.header;
+    label.ns = "tunnel_region_labels";
+    label.id = marker_id++;
+    label.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+    label.action = visualization_msgs::msg::Marker::ADD;
+    label.pose.orientation.w = 1.0;
+    for (const auto & point : region.points) {
+      label.pose.position.x += point.first;
+      label.pose.position.y += point.second;
+    }
+    label.pose.position.x /= region.points.size();
+    label.pose.position.y /= region.points.size();
+    label.pose.position.z = 0.18;
+    label.scale.z = 0.32;
+    label.color.r = 1.0;
+    label.color.g = 1.0;
+    label.color.b = 1.0;
+    label.color.a = 1.0;
+    label.text = region.id;
+    markers.markers.push_back(label);
+  }
+  tunnel_regions_pub_->publish(markers);
 }
 
 void SentryTunnelDecision::cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg)
