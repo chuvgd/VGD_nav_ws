@@ -50,7 +50,7 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
     tunnel_command_topic_.empty() || tunnel_fold_status_topic_.empty() ||
     tunnel_holding_topic_.empty() || !std::isfinite(tunnel_exit_margin_) ||
     !std::isfinite(tunnel_guard_margin_) || !std::isfinite(tunnel_lookahead_) ||
-    tunnel_guard_margin_ <= 0.0 || tunnel_exit_margin_ < tunnel_guard_margin_ ||
+    tunnel_guard_margin_ < 0.0 || tunnel_exit_margin_ < tunnel_guard_margin_ ||
     tunnel_lookahead_ < tunnel_exit_margin_)
   {
     RCLCPP_ERROR(get_logger(), "Invalid tunnel decision configuration; motion remains stopped");

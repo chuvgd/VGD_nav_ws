@@ -680,12 +680,12 @@ pb2025_sentry_tunnel_decision:
     semantic_map_file: "$(find-pkg-share pb2025_sentry_behavior)/semanticregions/VGD.yaml"
     semantic_robot_frame: chassis
     tunnel_regions: [hole1, hole2, hole3, hole4]
-    tunnel_ramp_ms: 200
-    tunnel_stop_dwell_ms: 500
+    tunnel_ramp_ms: 1000
+    tunnel_stop_dwell_ms: 200
     tunnel_exit_dwell_ms: 200
-    tunnel_exit_margin: 0.65
-    tunnel_guard_margin: 0.60
-    tunnel_lookahead: 1.80
+    tunnel_exit_margin: 0.43
+    tunnel_guard_margin: 0.43
+    tunnel_lookahead: 1.2
 
 
 rosbag_recorder:
