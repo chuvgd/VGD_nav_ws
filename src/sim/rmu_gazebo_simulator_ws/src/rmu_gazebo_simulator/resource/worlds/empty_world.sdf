@@ -1,19 +1,18 @@
 <?xml version="1.0" ?>
-<sdf version="1.6">
-    <world name="rm21_referee_system">
-        <physics name="1ms" type="ignored">
-            <max_step_size>0.001</max_step_size>
-            <real_time_factor>1.0</real_time_factor>
-        </physics>
+<sdf version="1.7">
+    <world name="default">
+        <!-- Physics -->
         <plugin
-            filename="ignition-gazebo-physics-system"
+            filename="libignition-gazebo-physics-system.so"
             name="ignition::gazebo::systems::Physics"></plugin>
+        <!-- Forwards simulation state to the GUI -->
         <plugin
-            filename="ignition-gazebo-user-commands-system"
-            name="ignition::gazebo::systems::UserCommands"></plugin>
-        <plugin
-            filename="ignition-gazebo-scene-broadcaster-system"
+            filename="libignition-gazebo-scene-broadcaster-system.so"
             name="ignition::gazebo::systems::SceneBroadcaster"></plugin>
+        <!-- Processes user commands, like translate and create -->
+        <plugin
+            filename="libignition-gazebo-user-commands-system.so"
+            name="ignition::gazebo::systems::UserCommands"></plugin>
         <!-- Generates rendering sensor data -->
         <plugin
             filename="libignition-gazebo-sensors-system.so"
@@ -23,19 +22,21 @@
         </plugin>
         <plugin filename="libignition-gazebo-imu-system.so"
         		name="ignition::gazebo::systems::Imu"></plugin>
+        <!--light-->
         <light type="directional" name="sun">
             <cast_shadows>true</cast_shadows>
             <pose>0 0 10 0 0 0</pose>
-            <diffuse>1 1 1 1</diffuse>
-            <specular>0.5 0.5 0.5 1</specular>
+            <diffuse>0.8 0.8 0.8 1</diffuse>
+            <specular>0.2 0.2 0.2 1</specular>
             <attenuation>
                 <range>1000</range>
-                <constant>0.9</constant>
+                <constant>0.3</constant>
                 <linear>0.01</linear>
                 <quadratic>0.001</quadratic>
             </attenuation>
             <direction>-0.5 0.1 -0.9</direction>
         </light>
+        <!--ground_plane-->
         <model name="ground_plane">
             <static>true</static>
             <link name="link">
@@ -43,7 +44,6 @@
                     <geometry>
                         <plane>
                             <normal>0 0 1</normal>
-                            <size>100 100</size>
                         </plane>
                     </geometry>
                 </collision>
@@ -62,25 +62,5 @@
                 </visual>
             </link>
         </model>
-        <include>
-            <uri>model://rm21_armor_module</uri>
-            <name>armor_module</name>
-            <pose>0 0 0.2 0 0 0</pose>
-        </include>
-        <include>
-            <uri>model://rm21_light_indicator_module</uri>
-            <name>light_indicator_module</name>
-            <pose>1 0 0.2 0 0 0</pose>
-        </include>
-        <include>
-            <uri>model://rm21_speed_monitor_module</uri>
-            <name>speed_monitor_module</name>
-            <pose>2 0 0.2 0 0 0</pose>
-        </include>
-        <include>
-            <uri>model://rm21_video_transmitter_module</uri>
-            <name>video_transmitter_module</name>
-            <pose>3 0 0.2 0 0 0</pose>
-        </include>
     </world>
 </sdf>

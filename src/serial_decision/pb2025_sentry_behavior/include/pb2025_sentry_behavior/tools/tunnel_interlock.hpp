@@ -22,7 +22,7 @@ public:
     float velocity_scale = 1.0f;
   };
 
-  explicit TunnelInterlock(uint32_t initial_id) : request_id_(initial_id == 0 ? 1 : initial_id) {}
+  explicit TunnelInterlock(uint32_t initial_id = 0) : request_id_(initial_id) {}
 
   void receiveRegion(Zone zone, TimePoint now)
   {
@@ -31,16 +31,10 @@ public:
     region_at_ = now;
     has_region_ = true;
     if (zone == Zone::Clear) {
-      // 对于当前没有命令或者是折叠的状态（此是是已经出洞）
-      // 重置
-      if (!have_command_ || folded_) {
-        advanceRequest();
-      }
       // 对于非洞的区域，更新哨兵状态
-      have_command_ = true;
       folded_ = false;
       phase_ = Phase::Outside;
-      settling_ = false;
+      commanded_stop_since_ = TimePoint::min();
       return;
     }
     // 状态切换——根据区域状态而定
@@ -48,11 +42,14 @@ public:
       // 在洞外且触发靠近洞区域则触发减速停车
       phase_ = zone == Zone::Approach ? Phase::Braking : Phase::Settling;
       phase_at_ = now;
+      commanded_stop_since_ = TimePoint::min();
     }
     // 处于刹车状态并且触发特定区域状态或者状态超时，直接触发退化保护
     if (phase_ == Phase::Braking && (zone == Zone::Guard || stale)) {
       // 直接停车
       phase_ = Phase::Settling;
+      phase_at_ = now;
+      commanded_stop_since_ = TimePoint::min();
     }
   }
 
@@ -64,24 +61,25 @@ public:
     }
   }
 
-  void observeMotion(bool stopped)
+  void observeCommandedVelocity(bool stopped, TimePoint now)
   {
+    // Only a continuously valid zone and a zero published command may start the dwell.
     if (!stopped) {
-      settling_ = false;
+      commanded_stop_since_ = TimePoint::min();
+    } else if (commanded_stop_since_ == TimePoint::min()) {
+      commanded_stop_since_ = now;
     }
   }
 
   Command tick(
-    TimePoint now, std::chrono::milliseconds ramp, TimePoint odom_at, bool stopped,
-    std::chrono::milliseconds stop_dwell)
+    TimePoint now, std::chrono::milliseconds ramp, std::chrono::milliseconds stop_dwell)
   {
-    // 保证里程计信息是较新的
-    const bool odom_fresh = odom_at != TimePoint::min() && now - odom_at <= odom_timeout_;
     // 如果没有区域或者已经不是最新的区域
     if (!has_region_ || now - region_at_ > timeout_) {
-      settling_ = false;
       if (phase_ == Phase::Braking) {
         phase_ = Phase::Settling;
+        phase_at_ = now;
+        commanded_stop_since_ = TimePoint::min();
       }
       if (folded_) {
         phase_ = Phase::Waiting;
@@ -98,35 +96,37 @@ public:
       1.0, std::chrono::duration<double>(now - phase_at_) / ramp)));
 
     if (phase_ == Phase::Braking) {
-      if (progress == 1.0f || !odom_fresh) {
+      if (progress == 1.0f) {
         phase_ = Phase::Settling;
+        phase_at_ = now;
+        commanded_stop_since_ = TimePoint::min();
       }
       // 减速返回的速度比例，按照过程进行减速速度缩放
-      return {request_id_, false, odom_fresh ? 1.0f - progress : 0.0f};
+      return {request_id_, false, 1.0f - progress};
     }
 
     if (phase_ == Phase::Settling) {
-      if (!odom_fresh || !stopped) {
-        settling_ = false;
-      } else if (!settling_) {
-        phase_at_ = now;
-        settling_ = true;
-      } else if (odom_at - phase_at_ >= stop_dwell) {
-        advanceRequest();
-        have_command_ = true;
+      if (commanded_stop_since_ != TimePoint::min() &&
+        commanded_stop_since_ >= phase_at_ && now - commanded_stop_since_ >= stop_dwell)
+      {
+        if (has_request_) {
+          advanceRequest();
+        }
+        has_request_ = true;
         folded_ = true;
         phase_ = Phase::Waiting;
       }
-      return {have_command_ ? request_id_ : 0u, folded_, 0.0f};
+      return {request_id_, folded_, 0.0f};
     }
 
-    if (phase_ == Phase::Passing && (!acknowledged_ || !odom_fresh)) {
+    if (phase_ == Phase::Passing && !acknowledged_) {
       phase_ = Phase::Waiting;
     }
     if (phase_ == Phase::Waiting) {
-      if (acknowledged_ && odom_fresh && stopped) {
+      if (acknowledged_ && commanded_stop_since_ != TimePoint::min()) {
         phase_ = Phase::Passing;
         phase_at_ = now;
+        commanded_stop_since_ = TimePoint::min();
       }
       return {request_id_, true, 0.0f};
     }
@@ -140,21 +140,18 @@ private:
   // 这里的if会进行成员变量的更新，前置自加，将请求折叠id进行更新
   void advanceRequest()
   {
-    if (++request_id_ == 0) {
-      ++request_id_;
-    }
+    ++request_id_;
     acknowledged_ = false;
   }
 
   const std::chrono::milliseconds timeout_{300};
-  const std::chrono::milliseconds odom_timeout_{150};
   uint32_t request_id_;
   TimePoint region_at_{};
   TimePoint phase_at_{};
+  TimePoint commanded_stop_since_ = TimePoint::min();
   Phase phase_ = Phase::Outside;
   bool has_region_ = false;
-  bool have_command_ = false;
-  bool settling_ = false;
+  bool has_request_ = false;
   bool folded_ = false;
   bool acknowledged_ = false;
 };

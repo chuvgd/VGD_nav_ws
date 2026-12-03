@@ -65,9 +65,9 @@ ros2 launch pb2025_sentry_behavior pb2025_sentry_behavior_launch.py
    `tunnel_lookahead`（默认 1.80 m，沿路径量取）与 `hole` 是否线段相交。相交即按
    `tunnel_ramp_ms`（默认 200 ms）收速度。前视范围内无有效路径时保守触发；进入
    `tunnel_guard_margin`（默认 0.60 m）而尚未折叠放行时，直接输出零速度。
-2. **停车折叠**：里程计平移速度持续低于 `tunnel_stop_linear_speed`
-   达 `tunnel_stop_dwell_ms` 后，才发折叠请求；不以角速度作为停稳条件。里程计无效、
-   过期或没收到本轮折叠到位回执都不放行。放行后按斜坡恢复到 Nav2 正常平移速度，洞内不额外限速。
+2. **停车折叠**：过洞节点发布的 `cmd_vel.linear.x/y` 都为零并持续 `tunnel_stop_dwell_ms`
+   后，才发折叠请求；默认停稳时间为 500 ms，不依赖里程计。
+   没收到本轮折叠到位回执时不放行。放行后按斜坡恢复到 Nav2 正常平移速度，洞内不额外限速。
    过洞互锁只缩放平移速度，`wz` 指令原样发给下位机；云台/旋转控制不参与上位机过洞停稳判定。
 3. **确认净空**：越过 `tunnel_exit_margin`（默认 0.65 m），且前方无过洞请求持续
    `tunnel_exit_dwell_ms` 后展开，不停车、不等展开回执；重规划抖动不会立即解除保护。

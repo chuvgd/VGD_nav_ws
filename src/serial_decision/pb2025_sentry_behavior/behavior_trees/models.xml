@@ -74,7 +74,7 @@
             <input_port name="waypoint_file" type="std::string">航点 CSV 文件的绝对路径</input_port>
         </Action>
         <Action ID="ManageSentryPosture">
-            <input_port name="mode" type="std::string" default="patrol">patrol or recovery</input_port>
+            <input_port name="mode" type="std::string" default="patrol">move, patrol or recovery</input_port>
             <input_port name="vision_received_at" type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;" default="{@vision_received_at}">视觉消息接收时间</input_port>
             <input_port name="vision_data" type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;" default="{@vision_string_data}">视觉目标数据</input_port>
             <input_port name="robot_status" type="pb_rm_interfaces::msg::RobotStatus_&lt;std::allocator&lt;void&gt; &gt;" default="{@referee_robotStatus}">裁判系统机器人状态</input_port>

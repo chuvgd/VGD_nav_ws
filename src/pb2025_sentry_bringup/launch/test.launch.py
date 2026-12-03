@@ -25,7 +25,7 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, TextSubstitution
-from launch_ros.actions import Node
+from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
 
@@ -245,6 +245,22 @@ def generate_launch_description():
         }.items(),
     )
 
+    start_tunnel_decision_cmd = GroupAction(
+        [
+            PushRosNamespace(namespace=namespace),
+            SetRemap("/tf", "tf"),
+            SetRemap("/tf_static", "tf_static"),
+            Node(
+                package="pb2025_sentry_behavior",
+                executable="pb2025_sentry_tunnel_decision",
+                name="pb2025_sentry_tunnel_decision",
+                output="screen",
+                parameters=[configured_params],
+                arguments=["--ros-args", "--log-level", log_level],
+            ),
+        ]
+    )
+
     # start_behavior_launch_cmd = IncludeLaunchDescription(
     #     PythonLaunchDescriptionSource(
     #         os.path.join(bt_bringup_dir, "launch", "pb2025_sentry_behavior_launch.py")
@@ -312,6 +328,7 @@ def generate_launch_description():
     ld.add_action(GroupAction([start_serial_driver_cmd]))
     # ld.add_action(start_vision_launch_cmd)
     ld.add_action(GroupAction([start_navigation_launch_cmd]))
+    ld.add_action(start_tunnel_decision_cmd)
     # ld.add_action(start_behavior_launch_cmd)
     # ld.add_action(record_rosbag_cmd)
 
