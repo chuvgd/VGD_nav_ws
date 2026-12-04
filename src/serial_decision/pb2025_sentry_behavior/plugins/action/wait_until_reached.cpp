@@ -1,9 +1,10 @@
-#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "pb2025_sentry_behavior/plugins/action/wait_until_reached.hpp"
-#include "pb2025_sentry_behavior/tools/navigation_goal_state.hpp"
 
 #include <cmath>
 #include <stdexcept>
+
+#include "pb2025_sentry_behavior/tools/custom_types.hpp"
+#include "pb2025_sentry_behavior/tools/navigation_goal_state.hpp"
 
 namespace pb2025_sentry_behavior
 {
@@ -61,8 +62,7 @@ BT::NodeStatus WaitUntilReached::onRunning()
 
   if (distance < tolerance_) {
     clearPublishedNavigationGoal(*config().blackboard);
-    RCLCPP_INFO(
-      node_->get_logger(), "WaitUntilReached: 已到达目标点 (距离=%.2f)", distance);
+    RCLCPP_INFO(node_->get_logger(), "WaitUntilReached: 已到达目标点 (距离=%.2f)", distance);
     return BT::NodeStatus::SUCCESS;
   }
   return BT::NodeStatus::RUNNING;

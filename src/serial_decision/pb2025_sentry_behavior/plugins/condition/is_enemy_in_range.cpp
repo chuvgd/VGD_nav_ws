@@ -8,7 +8,8 @@ namespace pb2025_sentry_behavior
 
 IsEnemyInRangeCondition::IsEnemyInRangeCondition(
   const std::string & name, const BT::NodeConfig & config)
-: BT::SimpleConditionNode(name, std::bind(&IsEnemyInRangeCondition::checkEnemyInRange, this), config)
+: BT::SimpleConditionNode(
+    name, std::bind(&IsEnemyInRangeCondition::checkEnemyInRange, this), config)
 {
 }
 
@@ -60,8 +61,9 @@ BT::NodeStatus IsEnemyInRangeCondition::checkEnemyInRange()
   const double distance = std::hypot(x, y);
 
   if (distance <= max_distance) {
-    RCLCPP_INFO(logger_, "Enemy in range: dist=%.2f <= max=%.2f (x=%.2f, y=%.2f)",
-                distance, max_distance, x, y);
+    RCLCPP_INFO(
+      logger_, "Enemy in range: dist=%.2f <= max=%.2f (x=%.2f, y=%.2f)", distance, max_distance, x,
+      y);
     return BT::NodeStatus::SUCCESS;
   }
 
@@ -74,8 +76,7 @@ BT::PortsList IsEnemyInRangeCondition::providedPorts()
   return {
     BT::InputPort<std_msgs::msg::String>(
       "key_port", "{@vision_string_data}", "Vision string data port on blackboard"),
-    BT::InputPort<double>(
-      "max_distance", 5.0, "Maximum engagement distance (meters)"),
+    BT::InputPort<double>("max_distance", 5.0, "Maximum engagement distance (meters)"),
   };
 }
 

@@ -24,8 +24,8 @@ BT::NodeStatus WaitDuration::onStart()
 
 BT::NodeStatus WaitDuration::onRunning()
 {
-  auto elapsed = std::chrono::duration<double>(
-    std::chrono::steady_clock::now() - start_time_).count();
+  auto elapsed =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time_).count();
 
   if (elapsed >= duration_) {
     RCLCPP_INFO(logger_, "等待 %.1f 秒完成", duration_);
@@ -34,10 +34,7 @@ BT::NodeStatus WaitDuration::onRunning()
   return BT::NodeStatus::RUNNING;
 }
 
-void WaitDuration::onHalted()
-{
-  RCLCPP_WARN(logger_, "等待被中断");
-}
+void WaitDuration::onHalted() { RCLCPP_WARN(logger_, "等待被中断"); }
 
 BT::PortsList WaitDuration::providedPorts()
 {

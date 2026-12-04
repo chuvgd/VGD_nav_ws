@@ -13,7 +13,7 @@ class TunnelInterlock
 public:
   using Clock = std::chrono::steady_clock;
   using TimePoint = Clock::time_point;
-  enum class Zone {Clear, Approach, Guard};
+  enum class Zone { Clear, Approach, Guard };
 
   struct Command
   {
@@ -71,8 +71,7 @@ public:
     }
   }
 
-  Command tick(
-    TimePoint now, std::chrono::milliseconds ramp, std::chrono::milliseconds stop_dwell)
+  Command tick(TimePoint now, std::chrono::milliseconds ramp, std::chrono::milliseconds stop_dwell)
   {
     // 如果没有区域或者已经不是最新的区域
     if (!has_region_ || now - region_at_ > timeout_) {
@@ -92,8 +91,8 @@ public:
     }
 
     // 过洞过程按照时间进行比例
-    const auto progress = static_cast<float>(std::max(0.0, std::min(
-      1.0, std::chrono::duration<double>(now - phase_at_) / ramp)));
+    const auto progress = static_cast<float>(
+      std::max(0.0, std::min(1.0, std::chrono::duration<double>(now - phase_at_) / ramp)));
 
     if (phase_ == Phase::Braking) {
       if (progress == 1.0f) {
@@ -106,9 +105,9 @@ public:
     }
 
     if (phase_ == Phase::Settling) {
-      if (commanded_stop_since_ != TimePoint::min() &&
-        commanded_stop_since_ >= phase_at_ && now - commanded_stop_since_ >= stop_dwell)
-      {
+      if (
+        commanded_stop_since_ != TimePoint::min() && commanded_stop_since_ >= phase_at_ &&
+        now - commanded_stop_since_ >= stop_dwell) {
         if (has_request_) {
           advanceRequest();
         }
@@ -134,7 +133,7 @@ public:
   }
 
 private:
-  enum class Phase {Outside, Braking, Settling, Waiting, Passing};
+  enum class Phase { Outside, Braking, Settling, Waiting, Passing };
 
   // 重置确认状态，开始新请求前将过去确认状态清理，防止上一次的确认状态影响下一轮折叠的确认
   // 这里的if会进行成员变量的更新，前置自加，将请求折叠id进行更新

@@ -1,6 +1,6 @@
-#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "pb2025_sentry_behavior/plugins/action/get_current_waypoint.hpp"
 
+#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "rclcpp/rclcpp.hpp"
 
 namespace pb2025_sentry_behavior

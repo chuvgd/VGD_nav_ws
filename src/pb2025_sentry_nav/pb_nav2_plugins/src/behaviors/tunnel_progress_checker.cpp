@@ -18,8 +18,8 @@ public:
     auto node = parent.lock();
     hold_sub_ = node->create_subscription<std_msgs::msg::Bool>(
       "tunnel/holding", 1, [this](const std_msgs::msg::Bool & msg) {
-        hold_until_ = msg.data ? Clock::now() + std::chrono::milliseconds(300) :
-          Clock::time_point::min();
+        hold_until_ =
+          msg.data ? Clock::now() + std::chrono::milliseconds(300) : Clock::time_point::min();
       });
   }
 

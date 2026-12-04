@@ -1,6 +1,8 @@
 #ifndef PB2025_SENTRY_BEHAVIOR__SEMANTIC_REGIONS_HPP_
 #define PB2025_SENTRY_BEHAVIOR__SEMANTIC_REGIONS_HPP_
 
+#include <yaml-cpp/yaml.h>
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -10,7 +12,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <yaml-cpp/yaml.h>
 
 namespace pb2025_sentry_behavior
 {
@@ -25,10 +26,10 @@ public:
     std::vector<Point> points;
   };
 
-  bool load(const std::string & path, const std::vector<std::string> & selected, std::string & error);
+  bool load(
+    const std::string & path, const std::vector<std::string> & selected, std::string & error);
   bool contains(
-    double x, double y, double minimum_boundary_distance = 0.0,
-    double outside_margin = 0.0) const;
+    double x, double y, double minimum_boundary_distance = 0.0, double outside_margin = 0.0) const;
   bool intersectsPath(Point start, const std::vector<Point> & path, double lookahead) const;
   const std::vector<Region> & regions() const { return regions_; }
 
@@ -75,8 +76,7 @@ inline bool SemanticRegions::load(
         const auto & b = points[(i + 1) % points.size()];
         twice_area += a.first * b.second - b.first * a.second;
       }
-      if (std::abs(twice_area) < 1e-9) 
-      throw std::runtime_error("zero-area polygon: " + id);
+      if (std::abs(twice_area) < 1e-9) throw std::runtime_error("zero-area polygon: " + id);
 
       // 存入多边形，右值引用减少复制产生的开销
       selected_regions.push_back({id, std::move(points)});
@@ -97,7 +97,6 @@ inline bool SemanticRegions::load(
     }
 
     for (const auto & region : regions) {
-
       // 提取regions键下的id键，类型std::string
       const auto id = region["id"].as<std::string>();
 
@@ -138,10 +137,9 @@ inline bool SemanticRegions::contains(
   double x, double y, double minimum_boundary_distance, double outside_margin) const
 {
   // 防御性编程，基本上都是检测值需要有效
-  if (!std::isfinite(x) || !std::isfinite(y) ||
-    !std::isfinite(minimum_boundary_distance) || minimum_boundary_distance < 0.0 ||
-    !std::isfinite(outside_margin) || outside_margin < 0.0)
-  {
+  if (
+    !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(minimum_boundary_distance) ||
+    minimum_boundary_distance < 0.0 || !std::isfinite(outside_margin) || outside_margin < 0.0) {
     return false;
   }
 
@@ -162,23 +160,23 @@ inline bool SemanticRegions::contains(
       const double dx = b.first - a.first, dy = b.second - a.second;
       const double length_squared = dx * dx + dy * dy;
       // (x - dx + y - dy) / dx * dx + dy * dy向量内积
-      const double projection = length_squared > 0.0 ?
-        std::clamp(((x - a.first) * dx + (y - a.second) * dy) / length_squared, 0.0, 1.0) : 0.0;
+      const double projection =
+        length_squared > 0.0
+          ? std::clamp(((x - a.first) * dx + (y - a.second) * dy) / length_squared, 0.0, 1.0)
+          : 0.0;
       const double nearest_x = a.first + projection * dx;
       const double nearest_y = a.second + projection * dy;
       const double offset_x = x - nearest_x;
       const double offset_y = y - nearest_y;
       // 点到边的最小距离，即作垂线
-      nearest_boundary_squared = std::min(
-        nearest_boundary_squared, offset_x * offset_x + offset_y * offset_y);
+      nearest_boundary_squared =
+        std::min(nearest_boundary_squared, offset_x * offset_x + offset_y * offset_y);
 
       if (offset_x * offset_x + offset_y * offset_y <= 1e-18) on_boundary = true;
-      
+
       // 射线法求点是否在多边形区域内
       // x < x交点
-      if ((a.second > y) != (b.second > y) &&
-        x < dx * (y - a.second) / dy + a.first)
-      {
+      if ((a.second > y) != (b.second > y) && x < dx * (y - a.second) / dy + a.first) {
         inside = !inside;
       }
     }
@@ -186,9 +184,9 @@ inline bool SemanticRegions::contains(
     inside = inside || on_boundary;
     if (inside && nearest_boundary_squared >= minimum_distance_squared) return true;
     // 膨胀安全区域，即中心不在区域内但是机器人最大圆已经进入/退出
-    if (!inside && outside_margin > 0.0 &&
-      nearest_boundary_squared <= outside_margin * outside_margin)
-    {
+    if (
+      !inside && outside_margin > 0.0 &&
+      nearest_boundary_squared <= outside_margin * outside_margin) {
       return true;
     }
   }
@@ -204,9 +202,9 @@ inline bool SemanticRegions::intersectsPath(
   // 判断路径和多边形区域是否相交
   // 返回是否相交，非0即相交
   const auto cross = [](Point first, Point second) {
-      return first.first * second.second - first.second * second.first;
-    };
-  
+    return first.first * second.second - first.second * second.first;
+  };
+
   for (const auto & point : path) {
     if (lookahead <= 0.0) break;
 
@@ -237,8 +235,9 @@ inline bool SemanticRegions::intersectsPath(
 
         if (std::abs(determinant) <= 1e-12) {
           if (std::abs(cross(offset, direction)) <= 1e-12) {
-            const double projection = (offset.first * direction.first +
-              offset.second * direction.second) / (length * length);
+            const double projection =
+              (offset.first * direction.first + offset.second * direction.second) /
+              (length * length);
 
             if (projection >= 0.0 && projection <= limit) return true;
           }
@@ -249,14 +248,14 @@ inline bool SemanticRegions::intersectsPath(
         const double along_path = cross(offset, edge) / determinant;
 
         const double along_edge = cross(offset, direction) / determinant;
-        
+
         // 交点在线段内则返回true
         if (along_path >= 0.0 && along_path <= limit && along_edge >= 0.0 && along_edge <= 1.0) {
           return true;
         }
       }
     }
-    
+
     // 每进行一次路径的向前检查（折线）是否相交，就减去相关的一小段折线
     // 直到lookahead变成0就直接表示没有相交，直接跳过循环返回false
     lookahead -= length;
@@ -265,6 +264,6 @@ inline bool SemanticRegions::intersectsPath(
   }
   return false;
 }
-}
+}  // namespace pb2025_sentry_behavior
 
 #endif  // PB2025_SENTRY_BEHAVIOR__SEMANTIC_REGIONS_HPP_

@@ -24,10 +24,8 @@ namespace pb2025_sentry_behavior
  * @return true 加载成功，false 加载失败
  */
 inline bool loadWaypointsFromCSV(
-  const std::string & filename,
-  std::vector<geometry_msgs::msg::PoseStamped> & waypoints,
-  const std::string & frame_id = "map",
-  std::vector<double> * wait_times = nullptr)
+  const std::string & filename, std::vector<geometry_msgs::msg::PoseStamped> & waypoints,
+  const std::string & frame_id = "map", std::vector<double> * wait_times = nullptr)
 {
   std::ifstream file(filename);
   if (!file.is_open()) {

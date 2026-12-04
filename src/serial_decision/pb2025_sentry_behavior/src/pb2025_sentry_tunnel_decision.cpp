@@ -1,7 +1,7 @@
 #include "pb2025_sentry_behavior/pb2025_sentry_tunnel_decision.hpp"
 
-#include <cmath>
 #include <array>
+#include <cmath>
 
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -18,8 +18,8 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
   input_cmd_vel_topic_ = declare_parameter<std::string>("input_cmd_vel_topic", "cmd_vel");
   output_cmd_vel_topic_ = declare_parameter<std::string>("output_cmd_vel_topic", "cmd_vel_tunnel");
   tunnel_command_topic_ = declare_parameter<std::string>("tunnel_command_topic", "tunnel/command");
-  tunnel_fold_status_topic_ = declare_parameter<std::string>(
-    "tunnel_fold_status_topic", "tunnel/fold_status");
+  tunnel_fold_status_topic_ =
+    declare_parameter<std::string>("tunnel_fold_status_topic", "tunnel/fold_status");
   tunnel_holding_topic_ = declare_parameter<std::string>("tunnel_holding_topic", "tunnel/holding");
 
   output_cmd_vel_pub_ = create_publisher<geometry_msgs::msg::Twist>(output_cmd_vel_topic_, 10);
@@ -45,14 +45,13 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
   tunnel_lookahead_ = declare_parameter("tunnel_lookahead", 1.80);
 
   // 防御性编程
-  if (ramp_ms <= 0 || stop_dwell_ms <= 0 || exit_dwell_ms <= 0 ||
-    tunnel_path_topic_.empty() || tunnel_robot_frame_.empty() ||
-    tunnel_command_topic_.empty() || tunnel_fold_status_topic_.empty() ||
-    tunnel_holding_topic_.empty() || !std::isfinite(tunnel_exit_margin_) ||
-    !std::isfinite(tunnel_guard_margin_) || !std::isfinite(tunnel_lookahead_) ||
-    tunnel_guard_margin_ < 0.0 || tunnel_exit_margin_ < tunnel_guard_margin_ ||
-    tunnel_lookahead_ < tunnel_exit_margin_)
-  {
+  if (
+    ramp_ms <= 0 || stop_dwell_ms <= 0 || exit_dwell_ms <= 0 || tunnel_path_topic_.empty() ||
+    tunnel_robot_frame_.empty() || tunnel_command_topic_.empty() ||
+    tunnel_fold_status_topic_.empty() || tunnel_holding_topic_.empty() ||
+    !std::isfinite(tunnel_exit_margin_) || !std::isfinite(tunnel_guard_margin_) ||
+    !std::isfinite(tunnel_lookahead_) || tunnel_guard_margin_ < 0.0 ||
+    tunnel_exit_margin_ < tunnel_guard_margin_ || tunnel_lookahead_ < tunnel_exit_margin_) {
     RCLCPP_ERROR(get_logger(), "Invalid tunnel decision configuration; motion remains stopped");
     return;
   }
@@ -69,14 +68,14 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
   tunnel_ready_ = true;
 
   // 发布折叠命令话题
-  tunnel_command_pub_ = create_publisher<pb_rm_interfaces::msg::TunnelCommand>(
-    tunnel_command_topic_, 10);
+  tunnel_command_pub_ =
+    create_publisher<pb_rm_interfaces::msg::TunnelCommand>(tunnel_command_topic_, 10);
   // 发布隧道区域话题
   tunnel_zone_pub_ = create_publisher<pb_rm_interfaces::msg::TunnelZone>("tunnel/zone", 10);
   rclcpp::QoS marker_qos(1);
   marker_qos.transient_local();
-  tunnel_regions_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
-    "tunnel/regions", marker_qos);
+  tunnel_regions_pub_ =
+    create_publisher<visualization_msgs::msg::MarkerArray>("tunnel/regions", marker_qos);
   publishTunnelRegions();
   // 发布hold话题和nav2自定义插件进行联动
   tunnel_holding_pub_ = create_publisher<std_msgs::msg::Bool>(tunnel_holding_topic_, 10);
@@ -94,9 +93,11 @@ SentryTunnelDecision::SentryTunnelDecision(const rclcpp::NodeOptions & options)
 
 void SentryTunnelDecision::publishTunnelRegions()
 {
-  constexpr std::array<std::array<float, 3>, 4> colors{{
-    {{1.0F, 0.15F, 0.10F}}, {{0.10F, 0.80F, 1.0F}},
-    {{0.20F, 1.0F, 0.25F}}, {{1.0F, 0.75F, 0.10F}}}};
+  constexpr std::array<std::array<float, 3>, 4> colors{
+    {{{1.0F, 0.15F, 0.10F}},
+     {{0.10F, 0.80F, 1.0F}},
+     {{0.20F, 1.0F, 0.25F}},
+     {{1.0F, 0.75F, 0.10F}}}};
   visualization_msgs::msg::MarkerArray markers;
   int marker_id = 0;
   for (size_t index = 0; index < tunnel_regions_.regions().size(); ++index) {
@@ -163,8 +164,7 @@ void SentryTunnelDecision::pathCallback(const nav_msgs::msg::Path::ConstSharedPt
   latest_path_ = msg;
 }
 
-void SentryTunnelDecision::foldStatusCallback(
-  const pb_rm_interfaces::msg::TunnelFoldStatus & msg)
+void SentryTunnelDecision::foldStatusCallback(const pb_rm_interfaces::msg::TunnelFoldStatus & msg)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   tunnel_interlock_.receiveFeedback(msg.request_id, msg.folded);
@@ -188,8 +188,7 @@ std::optional<bool> SentryTunnelDecision::tunnelPathIntersects(
     tf2::Transform to_map;
     to_map.setIdentity();
     if (path->header.frame_id != "map") {
-      const auto transform = tunnel_tf_->lookupTransform(
-        "map", path->header.frame_id, stamp);
+      const auto transform = tunnel_tf_->lookupTransform("map", path->header.frame_id, stamp);
       tf2::fromMsg(transform.transform, to_map);
     }
     std::vector<SemanticRegions::Point> transformed_path;
@@ -220,36 +219,35 @@ std::optional<TunnelInterlock::Zone> SentryTunnelDecision::updateTunnelRegion(
     const auto age = now_time - rclcpp::Time(pose.header.stamp);
     const auto & position = pose.transform.translation;
     // 防御性编程
-    if (age.seconds() < -0.10 || age.seconds() > 0.25 ||
-      !std::isfinite(position.x) || !std::isfinite(position.y))
-    {
+    if (
+      age.seconds() < -0.10 || age.seconds() > 0.25 || !std::isfinite(position.x) ||
+      !std::isfinite(position.y)) {
       tunnel_approach_.interruptClearance();
       return std::nullopt;
     }
 
-    const bool guarded = tunnel_regions_.contains(
-      position.x, position.y, 0.0, tunnel_guard_margin_);
-    const bool within_lookahead = tunnel_regions_.contains(
-      position.x, position.y, 0.0, tunnel_lookahead_);
-    const auto intersection = within_lookahead ?
-      tunnelPathIntersects({position.x, position.y}, now_time, path) : std::optional<bool>(false);
+    const bool guarded =
+      tunnel_regions_.contains(position.x, position.y, 0.0, tunnel_guard_margin_);
+    const bool within_lookahead =
+      tunnel_regions_.contains(position.x, position.y, 0.0, tunnel_lookahead_);
+    const auto intersection = within_lookahead
+                                ? tunnelPathIntersects({position.x, position.y}, now_time, path)
+                                : std::optional<bool>(false);
     const bool approach = guarded || intersection.value_or(true);
-    const bool clear = !tunnel_regions_.contains(
-      position.x, position.y, 0.0, tunnel_exit_margin_);
-    const bool active = tunnel_approach_.update(
-      approach, clear, TunnelApproach::Clock::now(), tunnel_exit_dwell_);
-    return guarded ? TunnelInterlock::Zone::Guard :
-      active ? TunnelInterlock::Zone::Approach : TunnelInterlock::Zone::Clear;
+    const bool clear = !tunnel_regions_.contains(position.x, position.y, 0.0, tunnel_exit_margin_);
+    const bool active =
+      tunnel_approach_.update(approach, clear, TunnelApproach::Clock::now(), tunnel_exit_dwell_);
+    return guarded  ? TunnelInterlock::Zone::Guard
+           : active ? TunnelInterlock::Zone::Approach
+                    : TunnelInterlock::Zone::Clear;
   } catch (const tf2::TransformException & ex) {
     tunnel_approach_.interruptClearance();
-    RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000, "Tunnel TF unavailable: %s", ex.what());
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Tunnel TF unavailable: %s", ex.what());
     return std::nullopt;
   }
 }
 
-void SentryTunnelDecision::publishPassThrough(
-  const geometry_msgs::msg::Twist & input, bool fresh)
+void SentryTunnelDecision::publishPassThrough(const geometry_msgs::msg::Twist & input, bool fresh)
 {
   geometry_msgs::msg::Twist output = input;
   if (!fresh) {
@@ -271,7 +269,7 @@ void SentryTunnelDecision::timerCallback()
     input = latest_cmd_vel_;
     path = latest_path_;
     cmd_fresh = cmd_vel_at_ != TunnelInterlock::TimePoint::min() &&
-      TunnelInterlock::Clock::now() - cmd_vel_at_ <= 500ms;
+                TunnelInterlock::Clock::now() - cmd_vel_at_ <= 500ms;
   }
 
   if (!tunnel_enabled_) {
@@ -293,15 +291,14 @@ void SentryTunnelDecision::timerCallback()
     if (zone.has_value()) {
       tunnel_interlock_.receiveRegion(*zone, now_steady);
     }
-    command = tunnel_interlock_.tick(
-      now_steady, tunnel_ramp_, tunnel_stop_dwell_);
+    command = tunnel_interlock_.tick(now_steady, tunnel_ramp_, tunnel_stop_dwell_);
   }
 
   if (!cmd_fresh) {
     input = geometry_msgs::msg::Twist{};
-  } else if (command.velocity_scale == 0.0f ||
-    !std::isfinite(input.linear.x) || !std::isfinite(input.linear.y))
-  {
+  } else if (
+    command.velocity_scale == 0.0f || !std::isfinite(input.linear.x) ||
+    !std::isfinite(input.linear.y)) {
     input.linear.x = 0.0;
     input.linear.y = 0.0;
   } else {
@@ -309,10 +306,9 @@ void SentryTunnelDecision::timerCallback()
     input.linear.y *= command.velocity_scale;
   }
 
-  const bool commanded_stopped = zone.has_value() && cmd_fresh &&
-    std::isfinite(input.linear.x) &&
-    std::isfinite(input.linear.y) &&
-    input.linear.x == 0.0 && input.linear.y == 0.0;
+  const bool commanded_stopped = zone.has_value() && cmd_fresh && std::isfinite(input.linear.x) &&
+                                 std::isfinite(input.linear.y) && input.linear.x == 0.0 &&
+                                 input.linear.y == 0.0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     tunnel_interlock_.observeCommandedVelocity(commanded_stopped, now_steady);
@@ -330,8 +326,9 @@ void SentryTunnelDecision::timerCallback()
 
   if (zone.has_value()) {
     pb_rm_interfaces::msg::TunnelZone zone_msg;
-    zone_msg.zone = *zone == TunnelInterlock::Zone::Clear ? zone_msg.CLEAR :
-      *zone == TunnelInterlock::Zone::Approach ? zone_msg.APPROACH : zone_msg.GUARD;
+    zone_msg.zone = *zone == TunnelInterlock::Zone::Clear      ? zone_msg.CLEAR
+                    : *zone == TunnelInterlock::Zone::Approach ? zone_msg.APPROACH
+                                                               : zone_msg.GUARD;
     tunnel_zone_pub_->publish(zone_msg);
   }
   output_cmd_vel_pub_->publish(input);
@@ -342,8 +339,7 @@ void SentryTunnelDecision::timerCallback()
 int main(int argc, char * argv[])
 {
   rclcpp::init(argc, argv);
-  auto node = std::make_shared<pb2025_sentry_behavior::SentryTunnelDecision>(
-    rclcpp::NodeOptions{});
+  auto node = std::make_shared<pb2025_sentry_behavior::SentryTunnelDecision>(rclcpp::NodeOptions{});
   rclcpp::spin(node);
   rclcpp::shutdown();
   return 0;

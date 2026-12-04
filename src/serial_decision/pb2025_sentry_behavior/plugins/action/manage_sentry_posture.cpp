@@ -11,20 +11,20 @@ ManageSentryPostureAction::ManageSentryPostureAction(
   const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
 : SyncActionNode(name, config), node_(params.nh)
 {
-  publisher_ = node_->create_publisher<pb_rm_interfaces::msg::SentryPosture>(
-    "/cmd/sentry_posture", 1);
+  publisher_ =
+    node_->create_publisher<pb_rm_interfaces::msg::SentryPosture>("/cmd/sentry_posture", 1);
 }
 
 uint8_t selectSentryPosture(
-  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision,
-  bool vision_fresh, bool recovery)
+  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision, bool vision_fresh,
+  bool recovery)
 {
   uint8_t posture = pb_rm_interfaces::msg::SentryPosture::POSTURE_MOVE;
 
   if (recovery) {
-    posture = status.current_hp <= 100 && status.powerful_movement_posture == 1 ?
-      pb_rm_interfaces::msg::SentryPosture::POWER_MOVE :
-      pb_rm_interfaces::msg::SentryPosture::POSTURE_MOVE;
+    posture = status.current_hp <= 100 && status.powerful_movement_posture == 1
+                ? pb_rm_interfaces::msg::SentryPosture::POWER_MOVE
+                : pb_rm_interfaces::msg::SentryPosture::POSTURE_MOVE;
   } else {
     bool detected = false;
 
@@ -55,13 +55,13 @@ uint8_t selectSentryPosture(
     }
 
     if (detected) {
-      posture = distance <= 5.0 && status.powerful_offensive_posture == 1 ?
-        pb_rm_interfaces::msg::SentryPosture::POWER_ATTACK :
-        pb_rm_interfaces::msg::SentryPosture::POSTURE_ATTACK;
+      posture = distance <= 5.0 && status.powerful_offensive_posture == 1
+                  ? pb_rm_interfaces::msg::SentryPosture::POWER_ATTACK
+                  : pb_rm_interfaces::msg::SentryPosture::POSTURE_ATTACK;
     } else if (status.is_hp_deduced) {
-      posture = status.current_hp <= 250 && status.powerful_defensive_posture == 1 ?
-        pb_rm_interfaces::msg::SentryPosture::POWER_DEFENSE :
-        pb_rm_interfaces::msg::SentryPosture::POSTURE_DEFENSE;
+      posture = status.current_hp <= 250 && status.powerful_defensive_posture == 1
+                  ? pb_rm_interfaces::msg::SentryPosture::POWER_DEFENSE
+                  : pb_rm_interfaces::msg::SentryPosture::POSTURE_DEFENSE;
     }
   }
   return posture;
@@ -81,7 +81,8 @@ BT::NodeStatus ManageSentryPostureAction::tick()
     auto received = getInput<std::chrono::steady_clock::time_point>("vision_received_at");
     if (!status) return BT::NodeStatus::FAILURE;
 
-    const bool vision_fresh = vision && received &&
+    const bool vision_fresh =
+      vision && received &&
       std::chrono::steady_clock::now() - received.value() <= std::chrono::milliseconds(500);
     posture = selectSentryPosture(
       *status, vision ? vision->data : "", vision_fresh, mode.value() == "recovery");
@@ -98,8 +99,7 @@ BT::PortsList ManageSentryPostureAction::providedPorts()
   return {
     BT::InputPort<pb_rm_interfaces::msg::RobotStatus>(
       "robot_status", "{@referee_robotStatus}", "裁判系统机器人状态"),
-    BT::InputPort<std_msgs::msg::String>(
-      "vision_data", "{@vision_string_data}", "视觉目标数据"),
+    BT::InputPort<std_msgs::msg::String>("vision_data", "{@vision_string_data}", "视觉目标数据"),
     BT::InputPort<std::chrono::steady_clock::time_point>(
       "vision_received_at", "{@vision_received_at}", "视觉消息接收时间"),
     BT::InputPort<std::string>("mode", "patrol", "move, patrol or recovery"),

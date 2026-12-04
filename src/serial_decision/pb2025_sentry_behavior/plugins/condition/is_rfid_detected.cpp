@@ -33,8 +33,8 @@ BT::NodeStatus IsRfidDetectedCondition::checkRfidStatus()
 
   bool ally_supply_point = false;
   getInput("ally_supply_point", ally_supply_point);
-  return ally_supply_point && msg->ally_supply_point ? BT::NodeStatus::SUCCESS :
-                                                       BT::NodeStatus::FAILURE;
+  return ally_supply_point && msg->ally_supply_point ? BT::NodeStatus::SUCCESS
+                                                     : BT::NodeStatus::FAILURE;
 }
 
 BT::PortsList IsRfidDetectedCondition::providedPorts()

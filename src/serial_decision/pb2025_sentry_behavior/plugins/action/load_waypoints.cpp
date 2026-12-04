@@ -1,6 +1,6 @@
-#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "pb2025_sentry_behavior/plugins/action/load_waypoints.hpp"
 
+#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "pb2025_sentry_behavior/tools/waypoint_loader.hpp"
 
 namespace pb2025_sentry_behavior
@@ -29,8 +29,7 @@ BT::NodeStatus LoadWaypoints::tick()
   std::vector<double> wait_times;
   if (!loadWaypointsFromCSV(file_res.value(), waypoints, frame_id, &wait_times)) {
     RCLCPP_ERROR(
-      rclcpp::get_logger("LoadWaypoints"), "无法从文件加载航点: %s",
-      file_res.value().c_str());
+      rclcpp::get_logger("LoadWaypoints"), "无法从文件加载航点: %s", file_res.value().c_str());
     return BT::NodeStatus::FAILURE;
   }
 

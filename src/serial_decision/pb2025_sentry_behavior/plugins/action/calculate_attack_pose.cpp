@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "pb2025_sentry_behavior/tools/custom_types.hpp"
 #include "pb2025_sentry_behavior/plugins/action/calculate_attack_pose.hpp"
 
 #include <sstream>
-#include "std_msgs/msg/string.hpp"
+
 #include "nav2_util/node_utils.hpp"
 #include "nav2_util/robot_utils.hpp"
+#include "pb2025_sentry_behavior/tools/custom_types.hpp"
+#include "std_msgs/msg/string.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "visualization_msgs/msg/marker.hpp"
 
@@ -27,7 +28,8 @@ namespace pb2025_sentry_behavior
 {
 /// 视觉串格式: "x,y,flag,id"
 /// x,y: 云台系下目标位置(m)；flag: 1=锁定目标；id: 目标编号
-bool CalculateAttackPoseAction::parseVisionString(const std::string & data, double & x, double & y, bool & detected)
+bool CalculateAttackPoseAction::parseVisionString(
+  const std::string & data, double & x, double & y, bool & detected)
 {
   std::vector<std::string> parts;
   std::stringstream ss(data);
@@ -80,7 +82,8 @@ CalculateAttackPoseAction::CalculateAttackPoseAction(
   node_->get_parameter(name + ".transform_tolerance", params_.transform_tolerance);
   node_->get_parameter(name + ".max_visualization_distance", params_.max_visualization_distance);
   node_->get_parameter(name + ".marker_scale_base", params_.marker_scale_base);
-  node_->get_parameter(name + ".semantic_candidate_clearance", params_.semantic_candidate_clearance);
+  node_->get_parameter(
+    name + ".semantic_candidate_clearance", params_.semantic_candidate_clearance);
   node_->get_parameter(name + ".visualize", params_.visualize);
 
   if (!node_->has_parameter("semantic_enabled")) {
@@ -101,7 +104,8 @@ CalculateAttackPoseAction::CalculateAttackPoseAction(
       node_->get_parameter("semantic_map_file").as_string(),
       node_->get_parameter("allowed_regions").as_string_array(), error);
     if (!semantic_regions_valid_) {
-      RCLCPP_ERROR(node_->get_logger(), "Attack point filtering failed to load map: %s", error.c_str());
+      RCLCPP_ERROR(
+        node_->get_logger(), "Attack point filtering failed to load map: %s", error.c_str());
     }
   }
 }
@@ -126,8 +130,9 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
   auto tracker_target = getInput<std_msgs::msg::String>("tracker_port");
   auto received = getInput<std::chrono::steady_clock::time_point>("vision_received_at");
 
-  if (!received ||
-      std::chrono::steady_clock::now() - received.value() > std::chrono::milliseconds(500)) {
+  if (
+    !received ||
+    std::chrono::steady_clock::now() - received.value() > std::chrono::milliseconds(500)) {
     return false;
   }
   if (!semantic_regions_valid_) return false;
@@ -137,8 +142,9 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
     return false;
   }
   const auto & info = global_costmap->info;
-  if (info.resolution <= 0.0 || info.width == 0 || info.height == 0 ||
-      global_costmap->data.size() != static_cast<size_t>(info.width) * info.height) {
+  if (
+    info.resolution <= 0.0 || info.width == 0 || info.height == 0 ||
+    global_costmap->data.size() != static_cast<size_t>(info.width) * info.height) {
     RCLCPP_WARN(node_->get_logger(), "Invalid global costmap");
     return false;
   }
@@ -155,8 +161,9 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
   double enemy_x = 0.0;
   double enemy_y = 0.0;
   bool detected = false;
-  if (!parseVisionString(tracker_target->data, enemy_x, enemy_y, detected) ||
-      !std::isfinite(enemy_x) || !std::isfinite(enemy_y)) {
+  if (
+    !parseVisionString(tracker_target->data, enemy_x, enemy_y, detected) ||
+    !std::isfinite(enemy_x) || !std::isfinite(enemy_y)) {
     RCLCPP_WARN(node_->get_logger(), "Invalid vision data: '%s'", tracker_target->data.c_str());
     return false;
   }
@@ -173,7 +180,7 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
   //   pose.header = enemy_on_costmap_.header;
   //   pose.pose.position = enemy_on_costmap_.point;
   //   setOutput("goal", pose);
-  // } 
+  // }
   if (!detected) {
     RCLCPP_WARN_THROTTLE(
       node_->get_logger(), *node_->get_clock(), 2000, "Tracker target is not tracked (flag=0)");
@@ -278,9 +285,9 @@ std::vector<Point> CalculateAttackPoseAction::filterFeasiblePoints(
   const auto & info = costmap.info;
 
   for (const auto & p : candidates) {
-    if (semantic_filter_enabled_ &&
-      !semantic_regions_.contains(p.x, p.y, params_.semantic_candidate_clearance))
-    {
+    if (
+      semantic_filter_enabled_ &&
+      !semantic_regions_.contains(p.x, p.y, params_.semantic_candidate_clearance)) {
       continue;
     }
 
