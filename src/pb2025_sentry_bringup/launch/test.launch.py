@@ -38,7 +38,7 @@ def generate_launch_description():
     serial_bringup_dir = get_package_share_directory("standard_robot_pp_ros2")
     # vision_bringup_dir = get_package_share_directory("pb2025_vision_bringup")
     navigation_bringup_dir = get_package_share_directory("pb2025_nav_bringup")
-    bt_bringup_dir = get_package_share_directory("pb2025_sentry_behavior")
+    # bt_bringup_dir = get_package_share_directory("pb2025_sentry_behavior")
 
     # Create the launch configuration variables
     ## Serial
@@ -83,18 +83,6 @@ def generate_launch_description():
         default_value="VGD2027_sentry_robot",
         description="Robot profile used for the minimal body static TF",
     )
-
-    # declare_detector_cmd = DeclareLaunchArgument(
-    #     "detector",
-    #     default_value="opencv",
-    #     description="Type of detector to use (option: 'opencv', 'openvino')",
-    # )
-
-    # declare_use_hik_camera_cmd = DeclareLaunchArgument(
-    #     "use_hik_camera",
-    #     default_value="True",
-    #     description="Whether to bringup hik camera node",
-    # )
 
     declare_slam_cmd = DeclareLaunchArgument(
         "slam",
@@ -207,24 +195,6 @@ def generate_launch_description():
         }.items(),
     )
 
-    # start_vision_launch_cmd = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         os.path.join(vision_bringup_dir, "launch", "rm_vision_reality_launch.py")
-    #     ),
-    #     launch_arguments={
-    #         "detector": detector,
-    #         "use_hik_camera": use_hik_camera,
-    #         "namespace": namespace,
-    #         "use_sim_time": use_sim_time,
-    #         "params_file": params_file,
-    #         "use_robot_state_pub": use_robot_state_pub,
-    #         "use_composition": use_composition,
-    #         "use_rviz": "False",
-    #         "use_respawn": use_respawn,
-    #         "log_level": log_level,
-    #     }.items(),
-    # )
-
     start_navigation_launch_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(
@@ -261,18 +231,6 @@ def generate_launch_description():
         ]
     )
 
-    # start_behavior_launch_cmd = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource(
-    #         os.path.join(bt_bringup_dir, "launch", "pb2025_sentry_behavior_launch.py")
-    #     ),
-    #     launch_arguments={
-    #         "namespace": namespace,
-    #         "use_sim_time": use_sim_time,
-    #         "params_file": params_file,
-    #         "log_level": log_level,
-    #     }.items(),
-    # )
-
     start_rviz_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(bringup_dir, "launch", "rviz_launch.py")
@@ -284,17 +242,6 @@ def generate_launch_description():
             "rviz_config": rviz_config_file,
         }.items(),
     )
-
-    # record_rosbag_cmd = Node(
-    #     package="rosbag2_composable_recorder",
-    #     executable="composable_recorder_node",
-    #     name="rosbag_recorder",
-    #     output="screen",
-    #     respawn=use_respawn,
-    #     respawn_delay=2.0,
-    #     parameters=[configured_params],
-    #     arguments=["--ros-args", "--log-level", log_level],
-    # )
 
     # Create the launch description and populate
     ld = LaunchDescription()
@@ -326,10 +273,7 @@ def generate_launch_description():
     ld.add_action(GroupAction([start_body_tf_cmd]))
     ld.add_action(GroupAction([start_rviz_cmd]))
     ld.add_action(GroupAction([start_serial_driver_cmd]))
-    # ld.add_action(start_vision_launch_cmd)
     ld.add_action(GroupAction([start_navigation_launch_cmd]))
     ld.add_action(start_tunnel_decision_cmd)
-    # ld.add_action(start_behavior_launch_cmd)
-    # ld.add_action(record_rosbag_cmd)
 
     return ld
