@@ -22,7 +22,7 @@ ament_auto_add_library(layers SHARED
   src/layers/intensity_voxel_layer.cpp
 )
 
-ament_auto_add_library(tunnel_progress_checker SHARED NO_TARGET_LINK_LIBRARIES
+ament_auto_add_library(tunnel_progress_checker SHARED
   src/behaviors/tunnel_progress_checker.cpp
 )
 
