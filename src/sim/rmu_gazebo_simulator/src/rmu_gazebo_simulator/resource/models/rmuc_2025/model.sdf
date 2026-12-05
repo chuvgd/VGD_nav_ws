@@ -10,7 +10,7 @@
       <visual name='visual'>
         <geometry>
           <mesh>
-            <uri>model://rmuc_2025/meshes/rmuc_2025.stl</uri>
+            <uri>model://rmuc_2025/meshes/rmuc_2026.stl</uri>
             <scale>1 1 1</scale>
           </mesh>
         </geometry>
@@ -23,7 +23,7 @@
       <collision name='collision'>
         <geometry>
           <mesh>
-            <uri>model://rmuc_2025/meshes/rmuc_2025.stl</uri>
+            <uri>model://rmuc_2025/meshes/rmuc_2026.stl</uri>
             <scale>1 1 1</scale>
           </mesh>
         </geometry>
