@@ -60,9 +60,9 @@ point_lio:
       plane_thr: 0.1                                    # 0.05, the threshold for plane criteria, the smaller, the flatter a plane
       match_s: 81.0
       ivox_grid_resolution: 0.5
-      gravity: [ 0.0, -4.9, -8.487047153776548 ]        # gravity to be aligned # rpy = [0, pi/6, 0]
-      gravity_init: [ 0.0, -4.9, -8.487047153776548 ]   # preknown gravity in the first IMU body frame, use when imu_en is False or start from a non-stationary state
-      extrinsic_T: [ 0.0, 0.0, 0.0 ]
+      gravity: [ 0.0, 0.0, -9.79999999793263 ]        # gravity to be aligned # rpy = [0, pi/6, 0]
+      gravity_init: [ 0.0, 0.0, -9.79999999793263 ]   # preknown gravity in the first IMU body frame, use when imu_en is False or start from a non-stationary state
+      extrinsic_T: [ -0.011, -0.02329, 0.04412 ]
       extrinsic_R: [ 1.0, 0.0, 0.0,
                      0.0, 1.0, 0.0,
                      0.0, 0.0, 1.0 ]
@@ -92,7 +92,7 @@ loam_interface:
     # LIO pose 为 IMU-body；E 与上方 Point-LIO mapping.extrinsic_T/R 必须完全一致。
     # 开启仅补偿 IMU/LiDAR 参考体，不执行首帧归零或重力世界对齐。
     input_pose_is_imu: true
-    lidar_in_imu_translation: [0.0, 0.0, 0.0]
+    lidar_in_imu_translation: [-0.011, -0.02329, 0.04412]
     lidar_in_imu_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
 sensor_scan_generation:
@@ -163,7 +163,7 @@ fake_vel_transform:
     robot_base_frame: "gimbal_yaw"
     fake_robot_base_frame: "gimbal_yaw_fake"
     input_cmd_vel_topic: "cmd_vel_nav2_result"
-    output_cmd_vel_topic: "cmd_vel_nav2_input"
+    output_cmd_vel_topic: "cmd_vel"
     cmd_spin_topic: "cmd_spin"
     init_spin_speed: 3.14
 
