@@ -269,6 +269,7 @@ void GroundConsistencyLayer::updateBounds(
 
   size_t total_ground_cells = 0;
   size_t total_nonground_cells = 0;
+  std::vector<WorldKey> overhead_free_keys;
 
   for (auto it = cells_.begin(); it != cells_.end(); ) {
     auto & cell = it->second;
@@ -349,6 +350,7 @@ void GroundConsistencyLayer::updateBounds(
 
     bool make_lethal = false;
     bool make_free = false;
+    bool is_overhead_free = false;
     if (ng >= nonground_occ_thresh_ && p_occ > nonground_prob_thresh_) {
       double ground_avg = 0.0;
       bool ground_found = false;
@@ -390,6 +392,7 @@ void GroundConsistencyLayer::updateBounds(
 
         if (step_height > robot_height_ || obstacle_height < min_clearance_) {
           make_free = true;
+          is_overhead_free = (step_height > robot_height_);
         } else {
           make_lethal = true;
         }
@@ -413,6 +416,10 @@ void GroundConsistencyLayer::updateBounds(
     }
 
     cell.computed_cost = cost;
+    cell.is_overhead_free = is_overhead_free;
+    if (is_overhead_free) {
+      overhead_free_keys.push_back(it->first);
+    }
 
     // Update bounds
     local_min_x = std::min(local_min_x, wx);
@@ -421,6 +428,27 @@ void GroundConsistencyLayer::updateBounds(
     local_max_y = std::max(local_max_y, wy);
 
     ++it;
+  }
+
+  // Propagate overhead clearance to adjacent FREE_SPACE floor cells (±0.20 m)
+  // so sparse LiDAR hits on a doorway lintel still clear static_layer under the doorway
+  // without ever clearing real static_layer walls.
+  constexpr int kOverheadPropagateRadius = 6;
+  for (const WorldKey ok : overhead_free_keys) {
+    const int32_t oxi = unpackX(ok);
+    const int32_t oyi = unpackY(ok);
+    for (int dx = -kOverheadPropagateRadius; dx <= kOverheadPropagateRadius; ++dx) {
+      for (int dy = -kOverheadPropagateRadius; dy <= kOverheadPropagateRadius; ++dy) {
+        if (dx == 0 && dy == 0) continue;
+        auto n_it = cells_.find(packXY(oxi + dx, oyi + dy));
+        if (n_it != cells_.end() &&
+            n_it->second.computed_cost == nav2_costmap_2d::FREE_SPACE &&
+            n_it->second.ground_score > 0.0f)
+        {
+          n_it->second.is_overhead_free = true;
+        }
+      }
+    }
   }
 
   // Store KPI counters for use in updateCosts
@@ -509,6 +537,11 @@ void GroundConsistencyLayer::groundCloudCallback(
       WorldKey key = worldKey(gp.x(), gp.y(), res);
       auto & cell = cells_[key];
       cell.ground_count_frame += 1u;
+      // Exponentially cap ground height history so uphill/downhill transitions stay responsive.
+      if (cell.ground_height_count >= 20u) {
+        cell.ground_height_sum *= 0.85;
+        cell.ground_height_count = 17u;
+      }
       cell.ground_height_sum += gp.z();
       cell.ground_height_count += 1u;
     }
@@ -602,8 +635,16 @@ void GroundConsistencyLayer::updateCosts(
       WorldKey key = worldKey(wx, wy, res);
       auto it = cells_.find(key);
       if (it != cells_.end()) {
-        master_array[j * size_x + i] = it->second.computed_cost;
-        cells_updated_this_cycle_++;
+        const unsigned char prev = master_array[j * size_x + i];
+        const unsigned char next = it->second.computed_cost;
+        // Preserve static_layer obstacles unless this cell is an explicit overhead clearance (e.g. doorway/tunnel).
+        if (prev == nav2_costmap_2d::NO_INFORMATION ||
+            next == nav2_costmap_2d::LETHAL_OBSTACLE ||
+            (next == nav2_costmap_2d::FREE_SPACE && it->second.is_overhead_free))
+        {
+          master_array[j * size_x + i] = next;
+          cells_updated_this_cycle_++;
+        }
       }
     }
   }

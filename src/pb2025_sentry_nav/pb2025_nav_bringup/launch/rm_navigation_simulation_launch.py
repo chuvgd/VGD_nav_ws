@@ -17,11 +17,11 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, TextSubstitution
-from launch_ros.actions import Node
+from launch.substitutions import LaunchConfiguration, PythonExpression, TextSubstitution
+from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
 
@@ -44,6 +44,7 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     rviz_config_file = LaunchConfiguration("rviz_config_file")
     use_rviz = LaunchConfiguration("use_rviz")
+    use_ground_segmentation = LaunchConfiguration("use_ground_segmentation")
 
     configured_params = ParameterFile(
         RewrittenYaml(
@@ -70,8 +71,8 @@ def generate_launch_description():
 
     declare_world_cmd = DeclareLaunchArgument(
         "world",
-        default_value="rmuc_2025",
-        description="Select world: 'rmul_2024' or 'rmuc_2024' or 'rmul_2025' or 'rmuc_2025' (map file share the same name as the this parameter)",
+        default_value="VGD",
+        description="Select world: 'VGD', 'rmul_2024', 'rmuc_2024', 'rmul_2025', or 'rmuc_2025' (map/pcd files share the same name as this parameter)",
     )
 
     declare_map_yaml_cmd = DeclareLaunchArgument(
@@ -128,12 +129,20 @@ def generate_launch_description():
 
     declare_rviz_config_file_cmd = DeclareLaunchArgument(
         "rviz_config_file",
-        default_value=os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"),
+        default_value=os.path.join(
+            bringup_dir, "rviz", "nav2_simulation_ground_view.rviz"
+        ),
         description="Full path to the RVIZ config file to use",
     )
 
     declare_use_rviz_cmd = DeclareLaunchArgument(
         "use_rviz", default_value="True", description="Whether to start RVIZ"
+    )
+
+    declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
+        "use_ground_segmentation",
+        default_value="True",
+        description="Whether to start ground_segmentation_ros2 for hole-passing perception in simulation",
     )
 
     start_velodyne_convert_tool = Node(
@@ -143,6 +152,38 @@ def generate_launch_description():
         output="screen",
         namespace=namespace,
         parameters=[configured_params],
+    )
+
+    start_ground_segmentation_cmd = GroupAction(
+        condition=IfCondition(use_ground_segmentation),
+        actions=[
+            PushRosNamespace(namespace=namespace),
+            SetRemap("/tf", "tf"),
+            SetRemap("/tf_static", "tf_static"),
+            Node(
+                package="ground_segmentation_ros2",
+                executable="ground_segmentation_ros2_node",
+                name="ground_segmentation",
+                output="screen",
+                parameters=[configured_params],
+                remappings=[
+                    ("/ground_segmentation/input_pointcloud", "sensor_scan"),
+                    ("/ground_segmentation/input_imu", "livox/imu"),
+                    (
+                        "/ground_segmentation/ground_points",
+                        "ground_segmentation/ground_points",
+                    ),
+                    (
+                        "/ground_segmentation/obstacle_points",
+                        "ground_segmentation/obstacle_points",
+                    ),
+                    (
+                        "/ground_segmentation/raw_points",
+                        "ground_segmentation/raw_points",
+                    ),
+                ],
+            ),
+        ],
     )
 
     rviz_cmd = IncludeLaunchDescription(
@@ -167,6 +208,9 @@ def generate_launch_description():
             "autostart": autostart,
             "use_composition": use_composition,
             "use_respawn": use_respawn,
+            "use_terrain_analysis": PythonExpression(
+                ["not ", use_ground_segmentation]
+            ),
         }.items(),
     )
 
@@ -194,9 +238,11 @@ def generate_launch_description():
     ld.add_action(declare_rviz_config_file_cmd)
     ld.add_action(declare_use_rviz_cmd)
     ld.add_action(declare_use_respawn_cmd)
+    ld.add_action(declare_use_ground_segmentation_cmd)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(start_velodyne_convert_tool)
+    ld.add_action(start_ground_segmentation_cmd)
     ld.add_action(bringup_cmd)
     ld.add_action(joy_teleop_cmd)
     ld.add_action(rviz_cmd)

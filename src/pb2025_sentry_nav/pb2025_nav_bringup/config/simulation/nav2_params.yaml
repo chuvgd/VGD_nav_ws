@@ -60,8 +60,9 @@ point_lio:
       plane_thr: 0.1                                    # 0.05, the threshold for plane criteria, the smaller, the flatter a plane
       match_s: 81.0
       ivox_grid_resolution: 0.5
-      gravity: [ 0.0, 0.0, -9.79999999793263 ]        # gravity to be aligned # rpy = [0, pi/6, 0]
-      gravity_init: [ 0.0, 0.0, -9.79999999793263 ]   # preknown gravity in the first IMU body frame, use when imu_en is False or start from a non-stationary state
+      # Gazebo front_mid360 IMU measures a=[0, +4.90, +8.487] (30 deg roll, |g|=9.80)
+      gravity: [ 0.0, -4.90, -8.48705 ]
+      gravity_init: [ 0.0, -4.90, -8.48705 ]
       extrinsic_T: [ -0.011, -0.02329, 0.04412 ]
       extrinsic_R: [ 1.0, 0.0, 0.0,
                      0.0, 1.0, 0.0,
@@ -106,6 +107,33 @@ sensor_scan_generation:
     max_dt: 0.5                       # 超出此间隔则重建历史，首帧速度为零；低频输入需增大
     max_sync_skew: 0.05               # 点云与里程计实际配对时间戳允许的最大差值
     transform_timeout: 0.05           # 每次 TF 查询的墙钟等待上限，0.0 表示立即查询
+
+ground_segmentation:
+  ros__parameters:
+    use_sim_time: True
+    robot_frame: "base_footprint"
+    maxX: 15.0
+    minX: -15.0
+    maxY: 15.0
+    minY: -15.0
+    maxZ: 2.0
+    minZ: -0.3
+    downsample: false
+    downsample_resolution: 0.05
+    # Gazebo base_footprint -> front_mid360 is z=+0.2134m
+    lidar_to_ground: -0.2134
+    transform_tolerance: 0.1
+    cellSizeX: 0.6
+    cellSizeY: 0.6
+    # Phase 1 cellSizeZ must cover full vertical column so no points are dropped; Phase 2 separates ground from 250mm hole top
+    cellSizeZ: 5.0
+    cellSizeZPhase2: 0.20
+    slopeThresholdDegrees: 25.0
+    groundInlierThreshold: 0.06
+    centroidSearchRadius: 2.5
+    use_imu_orientation: true
+    maxGroundHeightDeviation: 0.25
+    show_benchmark: false
 
 terrain_analysis:
   ros__parameters:
@@ -341,7 +369,7 @@ controller_server:
     odom_topic: odometry
     controller_frequency: 20.0
     min_x_velocity_threshold: 0.001
-    min_y_velocity_threshold: 0.5
+    min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
     progress_checker_plugins: ["progress_checker"]
@@ -393,50 +421,44 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: True
-      update_frequency: 10.0
-      publish_frequency: 5.0
+      update_frequency: 5.0
+      publish_frequency: 2.0
       global_frame: odom
       robot_base_frame: gimbal_yaw_fake
       rolling_window: true
       width: 5
       height: 5
       resolution: 0.05
-      robot_radius: 0.2
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
-      intensity_voxel_layer:
-        plugin: pb_nav2_costmap_2d::IntensityVoxelLayer
-        enabled: true
-        track_unknown_space: true
+      robot_radius: 0.18
+      plugins: ["static_layer", "ground_consistency_layer", "inflation_layer"]
+      ground_consistency_layer:
+        plugin: "nav2_ground_consistency_costmap_plugin::GroundConsistencyLayer"
+        ground_points_topic: "<robot_namespace>/ground_segmentation/ground_points"
+        nonground_points_topic: "<robot_namespace>/ground_segmentation/obstacle_points"
+        tf_timeout: 0.1
+        # Robot collision height 245mm, hole height 250mm -> overhead clearance > 0.235m treated as FREE
+        robot_height: 0.235
+        min_clearance: 0.16
+        maximum_height_filter: 1.5
+        ground_inc: 1.0
+        nonground_inc: 2.5
+        ground_decay: 0.85
+        nonground_decay: 0.80
+        nonground_occ_thresh: 5.0
+        nonground_prob_thresh: 0.750
+        max_score: 50.0
+        max_data_range: 15.0
+        discretize_costs: true
         footprint_clearing_enabled: true
-        publish_voxel_map: false
-        combination_method: 1
-        mark_threshold: 0
-        origin_z: 0.0
-        unknown_threshold: 5
-        z_resolution: 0.05
-        z_voxels: 16
-        min_obstacle_height: 0.0
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.1
-        max_obstacle_intensity: 2.0
-        observation_sources: terrain_map
-        terrain_map:
-          data_type: PointCloud2
-          # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
-          # It doesn't need to start with '/'
-          topic: <robot_namespace>/terrain_map
-          sensor_frame: front_mid360
-          min_obstacle_height: 0.0
-          max_obstacle_height: 2.0
-          obstacle_max_range: 5.0
-          obstacle_min_range: 0.2
+        ground_neighbor_search_cells: 12
+        enable_kpi_logging: false
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.7
+        cost_scaling_factor: 6.0
+        inflation_radius: 0.55
       always_send_full_costmap: False
 
 global_costmap:
@@ -447,43 +469,36 @@ global_costmap:
       publish_frequency: 2.0
       global_frame: map
       robot_base_frame: gimbal_yaw_fake
-      robot_radius: 0.2
+      robot_radius: 0.18
       resolution: 0.05
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
-      intensity_voxel_layer:
-        plugin: pb_nav2_costmap_2d::IntensityVoxelLayer
-        enabled: true
-        track_unknown_space: true
+      plugins: ["static_layer", "ground_consistency_layer", "inflation_layer"]
+      ground_consistency_layer:
+        plugin: "nav2_ground_consistency_costmap_plugin::GroundConsistencyLayer"
+        ground_points_topic: "<robot_namespace>/ground_segmentation/ground_points"
+        nonground_points_topic: "<robot_namespace>/ground_segmentation/obstacle_points"
+        tf_timeout: 0.1
+        robot_height: 0.235
+        min_clearance: 0.16
+        maximum_height_filter: 1.5
+        ground_inc: 1.0
+        nonground_inc: 2.5
+        ground_decay: 0.85
+        nonground_decay: 0.80
+        nonground_occ_thresh: 5.0
+        nonground_prob_thresh: 0.750
+        max_score: 50.0
+        max_data_range: 20.0
+        discretize_costs: true
         footprint_clearing_enabled: true
-        publish_voxel_map: false
-        combination_method: 1
-        mark_threshold: 0
-        origin_z: 0.0
-        unknown_threshold: 5
-        z_resolution: 0.05
-        z_voxels: 16
-        min_obstacle_height: 0.0
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.1
-        max_obstacle_intensity: 2.0
-        observation_sources: terrain_map_ext
-        terrain_map_ext:
-          data_type: PointCloud2
-          # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
-          # It doesn't need to start with '/'
-          topic: <robot_namespace>/terrain_map_ext
-          sensor_frame: front_mid360
-          min_obstacle_height: 0.0
-          max_obstacle_height: 2.0
-          obstacle_max_range: 10.0
-          obstacle_min_range: 0.2
+        ground_neighbor_search_cells: 12
+        enable_kpi_logging: false
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.7
+        cost_scaling_factor: 6.0
+        inflation_radius: 0.55
       always_send_full_costmap: False
 
 # The yaml_filename does not need to be specified since it going to be set by defaults in launch.
@@ -528,8 +543,8 @@ smoother_server:
       minimum_turning_radius: 0.0  # minimum turning radius the robot can perform. Can be set to 0.0 (or w_curve can be set to 0.0 with the same effect) for diff-drive/holonomic robots
       w_curve: 0.5                  # weight to enforce minimum_turning_radius
       w_dist: 0.0                   # weight to bind path to original as optional replacement for cost weight
-      w_smooth: 2000000.0          # weight to maximize smoothness of path
-      w_cost: 50.0         # weight to steer robot away from collision and cost
+      w_smooth: 500000.0          # weight to maximize smoothness of path
+      w_cost: 200.0        # weight to steer robot away from collision and cost
 
       # Parameters used to improve obstacle avoidance near cusps (forward/reverse movement changes)
       w_cost_cusp_multiplier: 3.0   # option to use higher weight during forward/reverse direction change which is often accompanied with dangerous rotations

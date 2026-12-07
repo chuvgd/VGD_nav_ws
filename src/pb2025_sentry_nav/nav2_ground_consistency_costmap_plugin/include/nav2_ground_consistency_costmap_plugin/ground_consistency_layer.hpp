@@ -119,6 +119,7 @@ private:
     uint32_t ground_count_frame{0};
     uint32_t nonground_count_frame{0};
     uint8_t computed_cost{0};
+    bool is_overhead_free{false};
   };
 
   std::unordered_map<WorldKey, CellData> cells_;
