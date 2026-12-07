@@ -444,13 +444,13 @@ local_costmap:
         nonground_inc: 2.5
         ground_decay: 0.85
         nonground_decay: 0.80
-        nonground_occ_thresh: 5.0
+        nonground_occ_thresh: 7.5
         nonground_prob_thresh: 0.750
         max_score: 50.0
         max_data_range: 15.0
         discretize_costs: true
         footprint_clearing_enabled: true
-        ground_neighbor_search_cells: 12
+        ground_neighbor_search_cells: 15
         enable_kpi_logging: false
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
