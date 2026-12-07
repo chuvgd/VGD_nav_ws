@@ -216,8 +216,8 @@ pointcloud_to_laserscan:
   ros__parameters:
     use_sim_time: True
     target_frame: base_footprint
-    min_height: -0.5
-    max_height: 6.0
+    min_height: 0.12
+    max_height: 0.235
     min_intensity: 0.1
     max_intensity: 2.0
     angle_min: -3.1415926                   # -M_PI/2
