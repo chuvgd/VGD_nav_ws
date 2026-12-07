@@ -31,6 +31,7 @@ This ROS 2 component projects `sensor_msgs/msg/PointCloud2` messages into `senso
 * `target_frame` (str, default: none) - If provided, transform the pointcloud into this frame before converting to a laser scan. Otherwise, laser scan will be generated in the same frame as the input point cloud.
 * `transform_tolerance` (double, default: 0.01) - Time tolerance for transform lookups. Only used if a `target_frame` is provided.
 * `use_inf` (boolean, default: true) - If disabled, report infinite range (no obstacle) as range_max + 1. Otherwise report infinite range as +inf.
+* `publish_empty_scans` (boolean, default: true) - Publish scans even when no valid obstacle returns survive filtering. Set to false for SLAM Toolbox: scans containing only missing returns can initialize a zero-sized occupancy grid that Nav2 rejects. Missing returns are not evidence of observed free space.
 
 ## pointcloud\_to\_laserscan::LaserScanToPointCloudNode
 

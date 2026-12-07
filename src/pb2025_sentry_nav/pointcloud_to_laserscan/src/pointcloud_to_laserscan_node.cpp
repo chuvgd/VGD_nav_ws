@@ -76,6 +76,7 @@ PointCloudToLaserScanNode::PointCloudToLaserScanNode(const rclcpp::NodeOptions &
   range_max_ = this->declare_parameter("range_max", std::numeric_limits<double>::max());
   inf_epsilon_ = this->declare_parameter("inf_epsilon", 1.0);
   use_inf_ = this->declare_parameter("use_inf", true);
+  publish_empty_scans_ = this->declare_parameter("publish_empty_scans", true);
 
   pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
 
@@ -177,12 +178,24 @@ void PointCloudToLaserScanNode::cloudCallback(
     }
   }
 
+  // 允许输入点云没有 intensity 字段（例如 GSeg3D 的 PointXYZ 障碍点云）
+  bool has_intensity = false;
+  for (const auto & field : cloud_msg->fields) {
+    if (field.name == "intensity") {
+      has_intensity = true;
+      break;
+    }
+  }
+
+  bool has_valid_return = false;
+
   // Iterate through pointcloud
   for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
-    iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"), iter_i(*cloud_msg, "intensity");
+    iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"),
+    iter_i(*cloud_msg, has_intensity ? "intensity" : "x");
     iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_i)
   {
-    if (std::isnan(*iter_x) || std::isnan(*iter_y) || std::isnan(*iter_z)) {
+    if (!std::isfinite(*iter_x) || !std::isfinite(*iter_y) || !std::isfinite(*iter_z)) {
       RCLCPP_DEBUG(
         this->get_logger(),
         "rejected for nan in point(%f, %f, %f)\n",
@@ -198,7 +211,7 @@ void PointCloudToLaserScanNode::cloudCallback(
       continue;
     }
 
-    if (*iter_i < min_intensity_ || *iter_i > max_intensity_) {
+    if (has_intensity && (*iter_i < min_intensity_ || *iter_i > max_intensity_)) {
       continue;
     }
 
@@ -229,9 +242,19 @@ void PointCloudToLaserScanNode::cloudCallback(
 
     // overwrite range at laserscan ray if new range is smaller
     int index = (angle - scan_msg->angle_min) / scan_msg->angle_increment;
+    if (index < 0 || static_cast<size_t>(index) >= scan_msg->ranges.size()) {
+      continue;
+    }
     if (range < scan_msg->ranges[index]) {
       scan_msg->ranges[index] = range;
+      has_valid_return = true;
     }
+  }
+  if (!has_valid_return && !publish_empty_scans_) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 5000,
+      "No valid obstacle returns after filtering; skipping empty scan to avoid an empty SLAM map");
+    return;
   }
   pub_->publish(std::move(scan_msg));
 }

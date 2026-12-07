@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import xml.etree.ElementTree as ElementTree
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -22,6 +23,32 @@ from launch_ros.actions import Node
 from nav2_common.launch import ReplaceString
 from sdformat_tools.urdf_generator import UrdfGenerator
 from xmacro.xmacro4sdf import XMLMacro4sdf
+
+
+def lower_simulation_collisions(robot_xml):
+    root = ElementTree.fromstring(robot_xml)
+    model = root.find("model")
+    upper_links = {
+        "gimbal_yaw", "gimbal_pitch", "speed_monitor",
+        "front_industrial_camera", "light_indicator",
+    }
+    for link in model.findall("link"):
+        for collision in list(link.findall("collision")):
+            if (
+                link.get("name") in upper_links
+                or collision.get("name") == "chassis_projectile_container_collision"
+            ):
+                link.remove(collision)
+
+    chassis = model.find("link[@name='chassis']")
+    collision = ElementTree.SubElement(
+        chassis, "collision", name="low_profile_upper_body_collision"
+    )
+    ElementTree.SubElement(collision, "pose").text = "-0.025 0 0.075 0 0 0"
+    geometry = ElementTree.SubElement(collision, "geometry")
+    box = ElementTree.SubElement(geometry, "box")
+    ElementTree.SubElement(box, "size").text = "0.45 0.28 0.18"
+    return ElementTree.tostring(root, encoding="unicode")
 
 
 def generate_launch_description():
@@ -62,7 +89,7 @@ def generate_launch_description():
     for robot in robots:
         # Generate SDF from xmacro
         xmacro.generate({"global_initial_color": robot["color"]})
-        robot_xml = xmacro.to_string()
+        robot_xml = lower_simulation_collisions(xmacro.to_string())
 
         # Generate URDF from SDF
         urdf_generator = UrdfGenerator()
