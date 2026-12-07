@@ -421,8 +421,8 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: True
-      update_frequency: 5.0
-      publish_frequency: 2.0
+      update_frequency: 10.0
+      publish_frequency: 5.0
       global_frame: odom
       robot_base_frame: gimbal_yaw_fake
       rolling_window: true
@@ -465,8 +465,8 @@ global_costmap:
   global_costmap:
     ros__parameters:
       use_sim_time: True
-      update_frequency: 5.0
-      publish_frequency: 2.0
+      update_frequency: 10.0
+      publish_frequency: 5.0
       global_frame: map
       robot_base_frame: gimbal_yaw_fake
       robot_radius: 0.18
@@ -484,13 +484,13 @@ global_costmap:
         nonground_inc: 2.5
         ground_decay: 0.85
         nonground_decay: 0.80
-        nonground_occ_thresh: 5.0
+        nonground_occ_thresh: 8.0
         nonground_prob_thresh: 0.750
         max_score: 50.0
         max_data_range: 20.0
         discretize_costs: true
         footprint_clearing_enabled: true
-        ground_neighbor_search_cells: 12
+        ground_neighbor_search_cells: 15
         enable_kpi_logging: false
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
