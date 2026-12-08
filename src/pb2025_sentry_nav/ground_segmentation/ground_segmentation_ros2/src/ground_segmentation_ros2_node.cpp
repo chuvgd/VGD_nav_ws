@@ -25,6 +25,7 @@
 #include <Eigen/Dense>
 #include <memory>
 #include <chrono>
+#include <unordered_map>
 #include <vector>
 #include <limits>
 #include <type_traits>
@@ -263,7 +264,58 @@ private:
         typename pcl::PointCloud<PointType>::Ptr post_non_ground_points  = post_result.second;
 
         final_ground_points = post_ground_points;
-        *final_non_ground_points = *pre_non_ground_points + *post_non_ground_points;
+        // Recover flat/ramp ground points that Phase 1 (cellSizeZ=5.0) mixed with walls/lintels
+        // into pre_non_ground_points, using a fine 0.25m local ground grid so slopes <=20deg
+        // are not distorted by coarse cell averaging.
+        final_non_ground_points->clear();
+        const double cell_xy = 0.25;
+        const double inlier_thr = std::max(pre_processor_config.groundInlierThreshold, 0.075);
+        auto pack_xy = [](int gx, int gy) -> int64_t {
+            return (static_cast<int64_t>(gx) << 32) ^ (static_cast<int64_t>(gy) & 0xffffffffLL);
+        };
+        struct ZStats { double sum = 0.0; int cnt = 0; };
+        std::unordered_map<int64_t, ZStats> ground_z_map;
+        ground_z_map.reserve(post_ground_points->points.size());
+        for (const auto& gp : post_ground_points->points) {
+            int gx = static_cast<int>(std::floor(gp.x / cell_xy));
+            int gy = static_cast<int>(std::floor(gp.y / cell_xy));
+            auto& st = ground_z_map[pack_xy(gx, gy)];
+            st.sum += gp.z;
+            st.cnt += 1;
+        }
+        auto append_or_recover = [&](const typename pcl::PointCloud<PointType>::Ptr& src) {
+            for (const auto& pt : src->points) {
+                int gx = static_cast<int>(std::floor(pt.x / cell_xy));
+                int gy = static_cast<int>(std::floor(pt.y / cell_xy));
+                double ref_z = z_ground_base;
+                bool found_local = false;
+                for (int r = 0; r <= 2 && !found_local; ++r) {
+                    double sum_z = 0.0;
+                    int cnt_z = 0;
+                    for (int dx = -r; dx <= r; ++dx) {
+                        for (int dy = -r; dy <= r; ++dy) {
+                            if (r > 0 && std::abs(dx) < r && std::abs(dy) < r) continue;
+                            auto it = ground_z_map.find(pack_xy(gx + dx, gy + dy));
+                            if (it != ground_z_map.end()) {
+                                sum_z += it->second.sum;
+                                cnt_z += it->second.cnt;
+                            }
+                        }
+                    }
+                    if (cnt_z > 0) {
+                        ref_z = sum_z / cnt_z;
+                        found_local = true;
+                    }
+                }
+                if (std::abs(pt.z - ref_z) <= inlier_thr) {
+                    final_ground_points->points.push_back(pt);
+                } else {
+                    final_non_ground_points->points.push_back(pt);
+                }
+            }
+        };
+        append_or_recover(pre_non_ground_points);
+        append_or_recover(post_non_ground_points);
         std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
 
         if (show_benchmark) {

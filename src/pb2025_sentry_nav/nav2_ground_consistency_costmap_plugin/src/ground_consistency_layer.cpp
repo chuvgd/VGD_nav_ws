@@ -443,7 +443,7 @@ void GroundConsistencyLayer::updateBounds(
         auto n_it = cells_.find(packXY(oxi + dx, oyi + dy));
         if (n_it != cells_.end() &&
             n_it->second.computed_cost == nav2_costmap_2d::FREE_SPACE &&
-            n_it->second.ground_score > 0.0f)
+            n_it->second.ground_height_count >= 1u)
         {
           n_it->second.is_overhead_free = true;
         }
