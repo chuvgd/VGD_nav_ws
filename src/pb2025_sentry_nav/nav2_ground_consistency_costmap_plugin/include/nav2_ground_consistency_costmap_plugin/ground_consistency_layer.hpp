@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -116,6 +117,11 @@ private:
     double obstacle_max_height{std::numeric_limits<double>::lowest()};
     double obstacle_min_height_frame{std::numeric_limits<double>::max()};
     double obstacle_max_height_frame{std::numeric_limits<double>::lowest()};
+    static constexpr int kZHistBins = 60;       // 0.05 m bins covering [-0.50 m, +2.50 m]
+    static constexpr double kZHistMin = -0.50;
+    static constexpr double kZHistRes = 0.05;
+    std::array<uint8_t, kZHistBins> z_hist{};
+    std::array<uint8_t, kZHistBins> z_hist_frame{};
     uint32_t ground_count_frame{0};
     uint32_t nonground_count_frame{0};
     uint8_t computed_cost{0};
