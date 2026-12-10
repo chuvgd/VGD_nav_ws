@@ -178,6 +178,10 @@ def generate_launch_description():
                         "ground_segmentation/obstacle_points",
                     ),
                     (
+                        "/ground_segmentation/nontraversable_points",
+                        "ground_segmentation/nontraversable_points",
+                    ),
+                    (
                         "/ground_segmentation/raw_points",
                         "ground_segmentation/raw_points",
                     ),
