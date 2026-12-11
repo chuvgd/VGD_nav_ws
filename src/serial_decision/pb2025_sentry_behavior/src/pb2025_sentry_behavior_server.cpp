@@ -7,6 +7,7 @@
 #include "behaviortree_cpp/xml_parsing.h"
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
+#include "pb2025_sentry_behavior/tools/navigation_goal_state.hpp"
 #include "pb_rm_interfaces/msg/event_data.hpp"
 #include "pb_rm_interfaces/msg/game_robot_hp.hpp"
 #include "pb_rm_interfaces/msg/game_status.hpp"
@@ -71,6 +72,7 @@ bool SentryBehaviorServer::onGoalReceived(
 
 void SentryBehaviorServer::onTreeCreated(BT::Tree & tree)
 {
+  clearPublishedNavigationGoal(*globalBlackboard());
   if (use_cout_logger_) {
     logger_cout_ = std::make_shared<BT::StdCoutLogger>(tree);
   }

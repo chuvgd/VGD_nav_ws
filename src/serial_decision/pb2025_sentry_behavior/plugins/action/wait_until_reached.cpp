@@ -61,7 +61,6 @@ BT::NodeStatus WaitUntilReached::onRunning()
   double distance = std::sqrt(dx * dx + dy * dy);
 
   if (distance < tolerance_) {
-    clearPublishedNavigationGoal(*config().blackboard);
     RCLCPP_INFO(node_->get_logger(), "WaitUntilReached: 已到达目标点 (距离=%.2f)", distance);
     return BT::NodeStatus::SUCCESS;
   }

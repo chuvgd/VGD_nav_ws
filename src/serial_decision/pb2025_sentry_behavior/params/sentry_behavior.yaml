@@ -9,6 +9,7 @@ pb2025_sentry_behavior_server:
     entry_goal: ""
     patrol_waypoint_file: ""
     home_goal: ""
+    semantic_map_file: "$(find-pkg-share pb2025_sentry_behavior)/semanticregions/VGD.yaml"
     allowed_regions: [pursuit1]
     semantic_enabled: true
 

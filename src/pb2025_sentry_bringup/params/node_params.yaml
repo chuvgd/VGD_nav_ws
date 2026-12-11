@@ -635,9 +635,9 @@ velocity_smoother:
 pb2025_sentry_behavior_server:
   ros__parameters:
     use_sim_time: False
-    entry_goal: ""
+    entry_goal: "5.31;0.292;0"
     patrol_waypoint_file: ""
-    home_goal: ""
+    home_goal: "0.0;0.0;0.0"
     semantic_map_file: "$(find-pkg-share pb2025_sentry_behavior)/semanticregions/VGD.yaml"
     allowed_regions: [pursuit1]
     semantic_enabled: true
@@ -665,7 +665,7 @@ pb2025_sentry_behavior_server:
 pb2025_sentry_behavior_client:
   ros__parameters:
     use_sim_time: False
-    target_tree: test_pursuit
+    target_tree: rmul_xian
 
 pb2025_sentry_tunnel_decision:
   ros__parameters:

@@ -6,24 +6,26 @@
         <ReactiveSequence>
           <PubNav2Goal goal="2;0;0"
                        goal_out="{goal_out}"
+                       publish_if_changed="false"
                        topic_name="goal_pose"/>
           <WaitUntilReached robot_base_frame="gimbal_yaw_fake"
                             tolerance="0.500000"
                             goal_pose="2;0;0"/>
         </ReactiveSequence>
         <WhileDoElse>
-          <IsDetectEnemy key_port="{@vision_string_data}"/>
+          <IsEnemyInRange max_distance="3.000000"
+                          key_port="{@vision_string_data}"/>
           <KeepRunningUntilFailure>
             <Fallback>
               <ReactiveSequence>
-                <IsEnemyInRange max_distance="3.000000"
-                                key_port="{@vision_string_data}"/>
                 <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
                                      tracker_port="{@vision_string_data}"
                                      goal="{attack_pose}"
+                                     vision_received_at="{@vision_received_at}"
                                      topic_name="debug_attack_pose"/>
                 <PubNav2Goal goal="{attack_pose}"
                              goal_out="{goal_out}"
+                             publish_if_changed="false"
                              topic_name="goal_pose"/>
               </ReactiveSequence>
               <AlwaysSuccess/>
@@ -47,14 +49,12 @@
       <output_port name="goal"
                    default="{attack_pose}"
                    type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;">Expected goal pose that send to nav2. Fill with format `x;y;yaw`</output_port>
+      <input_port name="vision_received_at"
+                  default="{@vision_received_at}"
+                  type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;">Vision receive time</input_port>
       <input_port name="topic_name"
                   default="__default__placeholder__"
                   type="std::string">Topic name</input_port>
-    </Condition>
-    <Condition ID="IsDetectEnemy">
-      <input_port name="key_port"
-                  default="{@vision_string_data}"
-                  type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;">Vision string data port on blackboard</input_port>
     </Condition>
     <Condition ID="IsEnemyInRange">
       <input_port name="max_distance"
@@ -71,6 +71,9 @@
       <output_port name="goal_out"
                    default="{goal_out}"
                    type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;">Published goal pose</output_port>
+      <input_port name="publish_if_changed"
+                  default="false"
+                  type="bool">Only publish when goal pose changes</input_port>
       <input_port name="topic_name"
                   default="__default__placeholder__"
                   type="std::string">Topic name</input_port>

@@ -39,7 +39,8 @@
       <KeepRunningUntilFailure>
         <ReactiveFallback>
           <ReactiveSequence>
-            <IsInSemanticRegion/>
+            <IsEnemyInRange max_distance="3.0"
+                            key_port="{@vision_string_data}"/>
             <Sequence>
               <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
                                    tracker_port="{@vision_string_data}"
@@ -195,6 +196,14 @@
       <input_port name="waypoints"
                   type="std::vector&lt;geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;, std::allocator&lt;geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt; &gt; &gt;">航点列表</input_port>
     </Action>
+    <Condition ID="IsEnemyInRange">
+      <input_port name="max_distance"
+                  default="5.000000"
+                  type="double">Maximum engagement distance (meters)</input_port>
+      <input_port name="key_port"
+                  default="{@vision_string_data}"
+                  type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;">Vision string data port on blackboard</input_port>
+    </Condition>
     <Condition ID="IsGameStatus">
       <input_port name="max_remain_time"
                   default="420"
@@ -209,7 +218,6 @@
                   default="{@referee_gameStatus}"
                   type="pb_rm_interfaces::msg::GameStatus_&lt;std::allocator&lt;void&gt; &gt;">GameStatus port on blackboard</input_port>
     </Condition>
-    <Condition ID="IsInSemanticRegion"/>
     <Condition ID="IsRfidDetected">
       <input_port name="ally_supply_point"
                   default="true"
