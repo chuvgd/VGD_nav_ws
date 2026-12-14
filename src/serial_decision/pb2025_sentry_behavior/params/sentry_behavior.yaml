@@ -31,7 +31,7 @@ pb2025_sentry_behavior_server:
 pb2025_sentry_behavior_client:
   ros__parameters:
     use_sim_time: False
-    target_tree: test_pursuit
+    target_tree: rmul_xian
 
 pb2025_sentry_tunnel_decision:
   ros__parameters:

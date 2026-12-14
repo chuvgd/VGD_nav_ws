@@ -4,7 +4,7 @@
     <Sequence>
       <PubNav2Goal goal="{@home_goal}"
                    goal_out="{home_goal_pose}"
-                   publish_if_changed="true"
+                   publish_if_changed="false"
                    topic_name="goal_pose"/>
       <WaitUntilReached robot_base_frame="gimbal_yaw_fake"
                         tolerance="0.15"
@@ -21,40 +21,47 @@
   </BehaviorTree>
 
   <BehaviorTree ID="patrol">
-    <KeepRunningUntilFailure>
+    <Sequence>
       <Sequence>
-        <ReactiveSequence>
-          <PubNav2Goal goal="{@entry_goal}"
-                       goal_out="{entry_goal_pose}"
-                       publish_if_changed="true"
-                       topic_name="goal_pose"/>
-          <WaitUntilReached robot_base_frame="gimbal_yaw_fake"
-                            tolerance="0.15"
-                            goal_pose="{entry_goal_pose}"/>
-        </ReactiveSequence>
-        <WhileDoElse>
-          <IsEnemyInRange max_distance="3.000000"
-                          key_port="{@vision_string_data}"/>
-          <KeepRunningUntilFailure>
-            <Fallback>
-              <ReactiveSequence>
-                <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
-                                     tracker_port="{@vision_string_data}"
-                                     goal="{attack_pose}"
-                                     vision_received_at="{@vision_received_at}"
-                                     topic_name="debug_attack_pose"/>
-                <PubNav2Goal goal="{attack_pose}"
-                             goal_out="{goal_out}"
-                             publish_if_changed="false"
-                             topic_name="goal_pose"/>
-              </ReactiveSequence>
-              <AlwaysSuccess/>
-            </Fallback>
-          </KeepRunningUntilFailure>
-          <AlwaysSuccess/>
-        </WhileDoElse>
+        <PubNav2Goal goal="{@entry_goal}"
+                     goal_out="{entry_goal_pose}"
+                     publish_if_changed="false"
+                     topic_name="goal_pose"/>
+        <WaitUntilReached robot_base_frame="gimbal_yaw_fake"
+                          tolerance="0.500000"
+                          goal_pose="{entry_goal_pose}"/>
       </Sequence>
-    </KeepRunningUntilFailure>
+      <KeepRunningUntilFailure>
+        <ReactiveFallback>
+          <ReactiveSequence>
+            <IsEnemyInRange max_distance="3.000000"
+                            key_port="{@vision_string_data}"/>
+            <Sequence>
+              <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
+                                   tracker_port="{@vision_string_data}"
+                                   goal="{attack_pose}"
+                                   topic_name="debug_attack_pose"/>
+              <PubNav2Goal goal="{attack_pose}"
+                           goal_out="{goal_out}"
+                           publish_if_changed="false"
+                           topic_name="goal_pose"/>
+            </Sequence>
+          </ReactiveSequence>
+          <Sequence>
+            <PubNav2Goal goal="{@entry_goal}"
+                         goal_out="{entry_goal_pose}"
+                         publish_if_changed="false"
+                         topic_name="goal_pose"/>
+            <WaitUntilReached robot_base_frame="gimbal_yaw_fake"
+                              tolerance="0.500000"
+                              goal_pose="{entry_goal_pose}"/>
+            <KeepRunningUntilFailure>
+              <AlwaysSuccess/>
+            </KeepRunningUntilFailure>
+          </Sequence>
+        </ReactiveFallback>
+      </KeepRunningUntilFailure>
+    </Sequence>
   </BehaviorTree>
 
   <BehaviorTree ID="rmul_xian">
@@ -139,9 +146,6 @@
       <output_port name="goal"
                    default="{attack_pose}"
                    type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;">Expected goal pose that send to nav2. Fill with format `x;y;yaw`</output_port>
-      <input_port name="vision_received_at"
-                  default="{@vision_received_at}"
-                  type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;">Vision receive time</input_port>
       <input_port name="topic_name"
                   default="__default__placeholder__"
                   type="std::string">Topic name</input_port>

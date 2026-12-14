@@ -16,8 +16,7 @@ ManageSentryPostureAction::ManageSentryPostureAction(
 }
 
 uint8_t selectSentryPosture(
-  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision, bool vision_fresh,
-  bool recovery)
+  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision, bool recovery)
 {
   uint8_t posture = pb_rm_interfaces::msg::SentryPosture::POSTURE_MOVE;
 
@@ -30,7 +29,7 @@ uint8_t selectSentryPosture(
 
     double distance = 0.0;
 
-    if (vision_fresh && !vision.empty()) {
+    if (!vision.empty()) {
       std::stringstream stream(vision);
 
       std::string token;
@@ -78,14 +77,10 @@ BT::NodeStatus ManageSentryPostureAction::tick()
   } else {
     auto status = getInput<pb_rm_interfaces::msg::RobotStatus>("robot_status");
     auto vision = getInput<std_msgs::msg::String>("vision_data");
-    auto received = getInput<std::chrono::steady_clock::time_point>("vision_received_at");
     if (!status) return BT::NodeStatus::FAILURE;
 
-    const bool vision_fresh =
-      vision && received &&
-      std::chrono::steady_clock::now() - received.value() <= std::chrono::milliseconds(500);
     posture = selectSentryPosture(
-      *status, vision ? vision->data : "", vision_fresh, mode.value() == "recovery");
+      *status, vision ? vision->data : "", mode.value() == "recovery");
   }
 
   pb_rm_interfaces::msg::SentryPosture message;
@@ -100,8 +95,6 @@ BT::PortsList ManageSentryPostureAction::providedPorts()
     BT::InputPort<pb_rm_interfaces::msg::RobotStatus>(
       "robot_status", "{@referee_robotStatus}", "裁判系统机器人状态"),
     BT::InputPort<std_msgs::msg::String>("vision_data", "{@vision_string_data}", "视觉目标数据"),
-    BT::InputPort<std::chrono::steady_clock::time_point>(
-      "vision_received_at", "{@vision_received_at}", "视觉消息接收时间"),
     BT::InputPort<std::string>("mode", "patrol", "move, patrol or recovery"),
   };
 }

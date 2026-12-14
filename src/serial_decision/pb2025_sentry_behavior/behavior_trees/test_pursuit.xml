@@ -21,7 +21,6 @@
                 <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
                                      tracker_port="{@vision_string_data}"
                                      goal="{attack_pose}"
-                                     vision_received_at="{@vision_received_at}"
                                      topic_name="debug_attack_pose"/>
                 <PubNav2Goal goal="{attack_pose}"
                              goal_out="{goal_out}"
@@ -49,9 +48,6 @@
       <output_port name="goal"
                    default="{attack_pose}"
                    type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;">Expected goal pose that send to nav2. Fill with format `x;y;yaw`</output_port>
-      <input_port name="vision_received_at"
-                  default="{@vision_received_at}"
-                  type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;">Vision receive time</input_port>
       <input_port name="topic_name"
                   default="__default__placeholder__"
                   type="std::string">Topic name</input_port>

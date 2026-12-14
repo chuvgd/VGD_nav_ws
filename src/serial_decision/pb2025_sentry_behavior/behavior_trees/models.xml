@@ -4,7 +4,6 @@
             <input_port name="costmap_port" type="nav_msgs::msg::OccupancyGrid_&lt;std::allocator&lt;void&gt; &gt;" default="{@nav_globalCostmap}">GlobalCostmap port on blackboard</input_port>
             <input_port name="tracker_port" type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;" default="{@vision_string_data}">Vision target port on blackboard</input_port>
             <output_port name="goal" type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;" default="{attack_pose}">Expected goal pose that send to nav2. Fill with format `x;y;yaw`</output_port>
-            <input_port name="vision_received_at" type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;" default="{@vision_received_at}">Vision receive time</input_port>
             <input_port name="topic_name" type="std::string" default="__default__placeholder__">Topic name</input_port>
         </Condition>
         <Action ID="GetCurrentWaypoint">
@@ -43,7 +42,6 @@
         </Action>
         <Action ID="ManageSentryPosture">
             <input_port name="mode" type="std::string" default="patrol">move, patrol or recovery</input_port>
-            <input_port name="vision_received_at" type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;" default="{@vision_received_at}">视觉消息接收时间</input_port>
             <input_port name="vision_data" type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;" default="{@vision_string_data}">视觉目标数据</input_port>
             <input_port name="robot_status" type="pb_rm_interfaces::msg::RobotStatus_&lt;std::allocator&lt;void&gt; &gt;" default="{@referee_robotStatus}">裁判系统机器人状态</input_port>
         </Action>

@@ -45,7 +45,6 @@
               <CalculateAttackPose costmap_port="{@nav_globalCostmap}"
                                    tracker_port="{@vision_string_data}"
                                    goal="{attack_pose}"
-                                   vision_received_at="{@vision_received_at}"
                                    topic_name="debug_attack_pose"/>
               <PubNav2Goal goal="{attack_pose}"
                            goal_out="{goal_out}"
@@ -115,7 +114,6 @@
                             key_port="{@referee_robotStatus}"/>
               </Fallback>
               <ManageSentryPosture mode="patrol"
-                                   vision_received_at="{@vision_received_at}"
                                    vision_data="{@vision_string_data}"
                                    robot_status="{@referee_robotStatus}"/>
               <SubTree ID="patrol"
@@ -125,7 +123,6 @@
               <IsRfidDetected ally_supply_point="true"
                               key_port="{@referee_rfidStatus}"/>
               <ManageSentryPosture mode="recovery"
-                                   vision_received_at="{@vision_received_at}"
                                    vision_data="{@vision_string_data}"
                                    robot_status="{@referee_robotStatus}"/>
               <PublishTwist v_y="0"
@@ -141,7 +138,6 @@
             </ReactiveSequence>
             <ReactiveSequence>
               <ManageSentryPosture mode="recovery"
-                                   vision_received_at="{@vision_received_at}"
                                    vision_data="{@vision_string_data}"
                                    robot_status="{@referee_robotStatus}"/>
               <SubTree ID="go_home"
@@ -177,9 +173,6 @@
       <output_port name="goal"
                    default="{attack_pose}"
                    type="geometry_msgs::msg::PoseStamped_&lt;std::allocator&lt;void&gt; &gt;">Expected goal pose that send to nav2. Fill with format `x;y;yaw`</output_port>
-      <input_port name="vision_received_at"
-                  default="{@vision_received_at}"
-                  type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;">Vision receive time</input_port>
       <input_port name="topic_name"
                   default="__default__placeholder__"
                   type="std::string">Topic name</input_port>
@@ -254,9 +247,6 @@
       <input_port name="mode"
                   default="patrol"
                   type="std::string">patrol or recovery</input_port>
-      <input_port name="vision_received_at"
-                  default="{@vision_received_at}"
-                  type="std::chrono::time_point&lt;std::chrono::_V2::steady_clock, std::chrono::duration&lt;long, std::ratio&lt;1l, 1000000000l&gt; &gt; &gt;">视觉消息接收时间</input_port>
       <input_port name="vision_data"
                   default="{@vision_string_data}"
                   type="std_msgs::msg::String_&lt;std::allocator&lt;void&gt; &gt;">视觉目标数据</input_port>

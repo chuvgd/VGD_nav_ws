@@ -14,8 +14,7 @@ namespace pb2025_sentry_behavior
 {
 
 uint8_t selectSentryPosture(
-  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision,
-  bool vision_fresh, bool recovery);
+  const pb_rm_interfaces::msg::RobotStatus & status, const std::string & vision, bool recovery);
 
 class ManageSentryPostureAction : public BT::SyncActionNode
 {

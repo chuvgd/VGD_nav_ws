@@ -8,7 +8,9 @@
 #include <vector>
 
 #include "behaviortree_ros2/tree_execution_server.hpp"
+#include "pb2025_sentry_behavior/tools/semantic_regions.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "visualization_msgs/msg/marker_array.hpp"
 
 namespace pb2025_sentry_behavior
 {
@@ -58,8 +60,12 @@ private:
   void subscribe(
     const std::string & topic, const std::string & bb_key,
     const rclcpp::QoS & qos = rclcpp::QoS(10));
+  void publishPursuitRegions();
 
   std::vector<std::shared_ptr<rclcpp::SubscriptionBase>> subscriptions_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pursuit_regions_pub_;
+  rclcpp::TimerBase::SharedPtr pursuit_regions_timer_;
+  SemanticRegions pursuit_regions_;
   std::shared_ptr<BT::StdCoutLogger> logger_cout_;
   uint32_t tick_count_;
   bool use_cout_logger_;

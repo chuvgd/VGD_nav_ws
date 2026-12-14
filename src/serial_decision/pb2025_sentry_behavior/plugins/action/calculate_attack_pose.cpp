@@ -117,8 +117,6 @@ BT::PortsList CalculateAttackPoseAction::providedPorts()
       "costmap_port", "{@nav_globalCostmap}", "GlobalCostmap port on blackboard"),
     BT::InputPort<std_msgs::msg::String>(
       "tracker_port", "{@vision_string_data}", "Vision target port on blackboard"),
-    BT::InputPort<std::chrono::steady_clock::time_point>(
-      "vision_received_at", "{@vision_received_at}", "Vision receive time"),
     BT::OutputPort<PoseStamped>(
       "goal", "{attack_pose}", "Expected goal pose that send to nav2. Fill with format `x;y;yaw`"),
   });
@@ -128,13 +126,6 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
 {
   auto global_costmap = getInput<nav_msgs::msg::OccupancyGrid>("costmap_port");
   auto tracker_target = getInput<std_msgs::msg::String>("tracker_port");
-  auto received = getInput<std::chrono::steady_clock::time_point>("vision_received_at");
-
-  if (
-    !received ||
-    std::chrono::steady_clock::now() - received.value() > std::chrono::milliseconds(500)) {
-    return false;
-  }
   if (!semantic_regions_valid_) return false;
 
   if (!global_costmap || global_costmap->header.frame_id != "map") {
