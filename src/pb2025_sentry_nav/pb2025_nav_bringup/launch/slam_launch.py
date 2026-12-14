@@ -35,6 +35,7 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
+    use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
     use_ground_segmentation = LaunchConfiguration("use_ground_segmentation")
 
     # Variables
@@ -86,6 +87,12 @@ def generate_launch_description():
         "log_level", default_value="info", description="log level"
     )
 
+    declare_use_terrain_analysis_cmd = DeclareLaunchArgument(
+        "use_terrain_analysis",
+        default_value="true",
+        description="Build the map from terrain_map_ext",
+    )
+
     declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
         "use_ground_segmentation",
         default_value="false",
@@ -130,7 +137,9 @@ def generate_launch_description():
             ("cloud_in", PythonExpression([
                 "'ground_segmentation/obstacle_points' if '",
                 use_ground_segmentation,
-                "' in ('true', 'True', '1') else 'terrain_map_ext'",
+                "' in ('true', 'True', '1') else ('terrain_map_ext' if '",
+                use_terrain_analysis,
+                "' in ('true', 'True', '1') else 'rog_terrain/obstacle_points')",
             ])),
             ("scan", "obstacle_scan"),
         ],
@@ -201,6 +210,7 @@ def generate_launch_description():
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
+    ld.add_action(declare_use_terrain_analysis_cmd)
     ld.add_action(declare_use_ground_segmentation_cmd)
 
     # Running Map Saver Server

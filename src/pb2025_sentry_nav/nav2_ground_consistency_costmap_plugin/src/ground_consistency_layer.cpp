@@ -65,11 +65,16 @@ void GroundConsistencyLayer::onInitialize()
   declareParameter("nonground_inc", rclcpp::ParameterValue(1.5));
   declareParameter("ground_decay", rclcpp::ParameterValue(0.80));
   declareParameter("nonground_decay", rclcpp::ParameterValue(0.93));
+  declareParameter("ray_miss_decay", rclcpp::ParameterValue(0.65));
   declareParameter("nonground_occ_thresh", rclcpp::ParameterValue(6.0));
   declareParameter("nonground_prob_thresh", rclcpp::ParameterValue(0.750));
+  declareParameter("nonground_free_thresh", rclcpp::ParameterValue(3.0));
+  declareParameter("nonground_free_prob_thresh", rclcpp::ParameterValue(0.50));
+  declareParameter("min_obstacle_hold_sec", rclcpp::ParameterValue(0.45));
   declareParameter("max_score", rclcpp::ParameterValue(5000.0));
   declareParameter("min_clearance", rclcpp::ParameterValue(0.1));
   declareParameter("robot_height", rclcpp::ParameterValue(1.2));
+  declareParameter("max_drop_height", rclcpp::ParameterValue(0.12));
   declareParameter("footprint_clearing_enabled", rclcpp::ParameterValue(true));
   declareParameter("enable_kpi_logging", rclcpp::ParameterValue(false));
   declareParameter("max_data_range", rclcpp::ParameterValue(50.0));
@@ -91,12 +96,17 @@ void GroundConsistencyLayer::onInitialize()
   getFloatParam(name_ + ".nonground_inc", nonground_inc_);
   getFloatParam(name_ + ".ground_decay", ground_decay_);
   getFloatParam(name_ + ".nonground_decay", nonground_decay_);
+  getFloatParam(name_ + ".ray_miss_decay", ray_miss_decay_);
   getFloatParam(name_ + ".nonground_occ_thresh", nonground_occ_thresh_);
   getFloatParam(name_ + ".nonground_prob_thresh", nonground_prob_thresh_);
+  getFloatParam(name_ + ".nonground_free_thresh", nonground_free_thresh_);
+  getFloatParam(name_ + ".nonground_free_prob_thresh", nonground_free_prob_thresh_);
+  node->get_parameter(name_ + ".min_obstacle_hold_sec", min_obstacle_hold_sec_);
 
   node->get_parameter(name_ + ".max_score", max_score_);
   node->get_parameter(name_ + ".min_clearance", min_clearance_);
   node->get_parameter(name_ + ".robot_height", robot_height_);
+  node->get_parameter(name_ + ".max_drop_height", max_drop_height_);
   node->get_parameter(name_ + ".footprint_clearing_enabled", footprint_clearing_enabled_);
   node->get_parameter(name_ + ".enable_kpi_logging", kpi_enabled_);
   node->get_parameter(name_ + ".max_data_range", max_data_range_);
@@ -183,6 +193,8 @@ void GroundConsistencyLayer::reset()
 {
   std::lock_guard<std::mutex> lock(mutex_);
   cells_.clear();
+  have_new_ground_ = false;
+  have_new_nonground_ = false;
 }
 
 void GroundConsistencyLayer::updateBounds(
@@ -252,8 +264,10 @@ void GroundConsistencyLayer::updateBounds(
   const double max_range_sq = max_data_range_ * max_data_range_;
   const bool use_range_limit = max_data_range_ > 0.0;
   const double res = getResolution();
-  const bool have_new_data = have_new_data_;
-  have_new_data_ = false;
+  const bool have_new_ground = have_new_ground_;
+  const bool have_new_nonground = have_new_nonground_;
+  have_new_ground_ = false;
+  have_new_nonground_ = false;
 
   // Rolling window bounds for culling cells outside the costmap
   const nav2_costmap_2d::Costmap2D * master = layered_costmap_->getCostmap();
@@ -266,6 +280,18 @@ void GroundConsistencyLayer::updateBounds(
   double local_min_y = std::numeric_limits<double>::max();
   double local_max_x = std::numeric_limits<double>::lowest();
   double local_max_y = std::numeric_limits<double>::lowest();
+  auto expandBounds = [&](double x, double y) {
+    local_min_x = std::min(local_min_x, x);
+    local_max_x = std::max(local_max_x, x);
+    local_min_y = std::min(local_min_y, y);
+    local_max_y = std::max(local_max_y, y);
+  };
+
+  int64_t now_ns = 0;
+  if (auto node = node_.lock()) {
+    now_ns = node->get_clock()->now().nanoseconds();
+  }
+  const int64_t min_hold_ns = static_cast<int64_t>(std::max(0.0, min_obstacle_hold_sec_) * 1e9);
 
   size_t total_ground_cells = 0;
   size_t total_nonground_cells = 0;
@@ -283,6 +309,7 @@ void GroundConsistencyLayer::updateBounds(
       double dx = wx - robot_x;
       double dy = wy - robot_y;
       if (dx * dx + dy * dy > max_range_sq) {
+        expandBounds(wx, wy);
         it = cells_.erase(it);
         continue;
       }
@@ -290,9 +317,12 @@ void GroundConsistencyLayer::updateBounds(
 
     // Cull cells outside the rolling costmap window
     if (wx < win_origin_x || wx > win_max_x || wy < win_origin_y || wy > win_max_y) {
+      expandBounds(wx, wy);
       it = cells_.erase(it);
       continue;
     }
+
+    const bool had_nonground_hit = (cell.nonground_count_frame > 0u);
 
     // Integrate frame counts into scores (accumulate)
     if (cell.ground_count_frame > 0) {
@@ -302,41 +332,65 @@ void GroundConsistencyLayer::updateBounds(
         std::min<double>(max_score_, cell.ground_score + new_score));
       cell.ground_count_frame = 0;
     }
-    if (cell.nonground_count_frame > 0) {
+    if (had_nonground_hit) {
       nonground_points_this_cycle_ += cell.nonground_count_frame;
       double new_score = cell.nonground_count_frame * nonground_inc_;
       cell.nonground_score = static_cast<float>(
         std::min<double>(max_score_, cell.nonground_score + new_score));
-      // Refresh persistent heights and vertical histogram with current frame observations
+      // Refresh persistent heights and decay+accumulate vertical histogram
       cell.obstacle_min_height = cell.obstacle_min_height_frame;
       cell.obstacle_max_height = cell.obstacle_max_height_frame;
       cell.obstacle_min_height_frame = std::numeric_limits<double>::max();
       cell.obstacle_max_height_frame = std::numeric_limits<double>::lowest();
-      cell.z_hist = cell.z_hist_frame;
+      for (int b = 0; b < CellData::kZHistBins; ++b) {
+        const uint16_t decayed = static_cast<uint16_t>(cell.z_hist[b]) / 2u;
+        const uint16_t sum = decayed + static_cast<uint16_t>(cell.z_hist_frame[b]);
+        cell.z_hist[b] = static_cast<uint8_t>(std::min<uint16_t>(255u, sum));
+      }
       cell.z_hist_frame.fill(0);
       cell.nonground_count_frame = 0;
+    } else if (cell.ray_cleared_frame && cell.nonground_score > 0.0f) {
+      // Per-frame deduplicated 3D-aware raycast miss decay (hit-fast / miss-slow)
+      cell.nonground_score *= ray_miss_decay_;
     }
+    cell.ray_cleared_frame = false;
 
-    // Decay scores only when sensor is actively providing data
-    if (have_new_data) {
+    // Decay scores independently when their respective sensor stream is actively providing data
+    if (have_new_ground || have_new_nonground) {
       bool decayed = false;
-      if (cell.ground_score > 0.0f) {
+      if (have_new_ground && cell.ground_score > 0.0f) {
         cell.ground_score *= ground_decay_;
         decayed = true;
       }
-      if (cell.nonground_score > 0.0f) {
+      if (have_new_nonground && cell.nonground_score > 0.0f) {
         cell.nonground_score *= nonground_decay_;
         decayed = true;
       }
       if (decayed) cells_decayed_this_cycle_++;
 
       if (cell.ground_score < 1e-3f && cell.nonground_score < 1e-3f) {
+        expandBounds(wx, wy);
         it = cells_.erase(it);
         continue;
       }
 
-      if (cell.ground_score < 1e-3f) cell.ground_score = 0.0f;
-      if (cell.nonground_score < 1e-3f) cell.nonground_score = 0.0f;
+      if (cell.ground_score < 0.2f) {
+        if (cell.ground_score < 1e-3f) {
+          cell.ground_score = 0.0f;
+        }
+        cell.ground_height_count = 0u;
+        cell.ground_height_sum = 0.0;
+      }
+      if (cell.nonground_score < 1e-3f) {
+        cell.nonground_score = 0.0f;
+        cell.z_hist.fill(0);
+        cell.is_occupied = false;
+      } else if (!had_nonground_hit && have_new_nonground && cell.nonground_score < nonground_free_thresh_) {
+        // Decay stale z_hist bins when a cell has fallen below free threshold without fresh hits
+        for (int b = 0; b < CellData::kZHistBins; ++b) {
+          cell.z_hist[b] >>= 1;
+        }
+      }
     }
 
     // Count for KPI
@@ -353,50 +407,74 @@ void GroundConsistencyLayer::updateBounds(
     bool make_lethal = false;
     bool make_free = false;
     bool is_overhead_free = false;
-    if (ng >= nonground_occ_thresh_ && p_occ > nonground_prob_thresh_) {
+    const bool above_occ = (ng >= nonground_occ_thresh_ && p_occ > nonground_prob_thresh_);
+    if (above_occ || cell.is_occupied) {
       double ground_avg = 0.0;
+      double ground_min = 0.0;
       bool ground_found = false;
 
       // Tier 1: Local ground data
       if (cell.ground_height_count > 0u) {
         ground_avg = cell.ground_height_sum / static_cast<double>(cell.ground_height_count);
+        ground_min = ground_avg;
         ground_found = true;
       }
 
-      // Tier 2: Neighbor interpolation
+      // Tier 2: Distance-weighted two-stage neighbor interpolation (keeps ramps accurate)
       if (!ground_found) {
-        double sum_z = 0.0;
-        uint32_t count = 0;
-        const int r = ground_neighbor_search_cells_;
-        for (int dx = -r; dx <= r; ++dx) {
-          for (int dy = -r; dy <= r; ++dy) {
-            if (dx == 0 && dy == 0) continue;
-            auto n_it = cells_.find(packXY(xi + dx, yi + dy));
-            if (n_it != cells_.end() && n_it->second.ground_height_count > 0u) {
-              sum_z += n_it->second.ground_height_sum /
-                       static_cast<double>(n_it->second.ground_height_count);
-              count++;
+        auto searchRing = [&](int r_inner_excl, int r_outer) {
+          double w_sum_z = 0.0;
+          double w_sum = 0.0;
+          double min_z = std::numeric_limits<double>::max();
+          for (int dx = -r_outer; dx <= r_outer; ++dx) {
+            for (int dy = -r_outer; dy <= r_outer; ++dy) {
+              if (dx == 0 && dy == 0) continue;
+              if (r_inner_excl > 0 && std::abs(dx) <= r_inner_excl && std::abs(dy) <= r_inner_excl) {
+                continue;
+              }
+              auto n_it = cells_.find(packXY(xi + dx, yi + dy));
+              if (n_it != cells_.end() && n_it->second.ground_height_count > 0u) {
+                const double gz = n_it->second.ground_height_sum /
+                                  static_cast<double>(n_it->second.ground_height_count);
+                const double w = 1.0 / static_cast<double>(dx * dx + dy * dy);
+                w_sum_z += w * gz;
+                w_sum += w;
+                min_z = std::min(min_z, gz);
+              }
             }
           }
+          if (w_sum > 0.0) {
+            ground_avg = w_sum_z / w_sum;
+            ground_min = min_z;
+            ground_found = true;
+          }
+        };
+        const int r1 = ground_neighbor_search_cells_;
+        if (r1 > 0) {
+          searchRing(0, r1);
         }
-        if (count > 0) {
-          ground_avg = sum_z / count;
-          ground_found = true;
+        if (!ground_found) {
+          const int r2 = std::max(r1, 12);
+          if (r2 > r1) {
+            searchRing(r1, r2);
+          }
         }
       }
 
-
-
-      // Apply vertical-histogram + height filtering or conservative fallback
+      bool vertical_is_lethal = true;
+      // Apply vertical-histogram + height filtering or far-range overhead fallback
       if (ground_found) {
         double step_height = cell.obstacle_min_height - ground_avg;
+        double step_height_min = cell.obstacle_min_height - ground_min;
         double obstacle_height = cell.obstacle_max_height - ground_avg;
 
         const int bin_body_min = std::clamp(
           static_cast<int>(std::floor((ground_avg + min_clearance_ - CellData::kZHistMin) / CellData::kZHistRes)),
           0, CellData::kZHistBins - 1);
+        // Ensure the entire bin_body_max lies strictly below ground_avg + robot_height_
+        // so overhead tunnel/lintel hits >= robot_height_ never fall into body_band_hits.
         const int bin_body_max = std::clamp(
-          static_cast<int>(std::floor((ground_avg + robot_height_ - 0.005 - CellData::kZHistMin) / CellData::kZHistRes)),
+          static_cast<int>(std::floor((ground_avg + robot_height_ - CellData::kZHistRes - 1e-6 - CellData::kZHistMin) / CellData::kZHistRes)),
           bin_body_min, CellData::kZHistBins - 1);
         uint32_t body_band_hits = 0;
         uint32_t overhead_hits = 0;
@@ -407,16 +485,36 @@ void GroundConsistencyLayer::updateBounds(
           overhead_hits += cell.z_hist[b];
         }
 
-        if (body_band_hits == 0u &&
-            (overhead_hits > 0u || step_height > robot_height_ || obstacle_height < min_clearance_))
+        const bool is_drop_off =
+          (cell.ground_height_count == 0u) &&
+          (cell.obstacle_min_height < std::numeric_limits<double>::max()) &&
+          ((ground_avg - cell.obstacle_min_height) > max_drop_height_);
+
+        // A true overhead beam has a clean gap (> robot_height_) from the local floor
+        // to its lowest point (step_height_min > robot_height_ protects tunnel ramps
+        // where uphill neighbor averaging can bias ground_avg upward).
+        const bool clean_overhead_beam =
+          (cell.obstacle_min_height < std::numeric_limits<double>::max()) &&
+          (step_height > robot_height_ ||
+           (cell.ground_height_count == 0u && step_height_min > robot_height_));
+
+        const bool has_body_obstacle =
+          clean_overhead_beam ? false :
+          (overhead_hits > 0u)
+            ? (body_band_hits >= 2u && (body_band_hits * 4u >= overhead_hits))
+            : (body_band_hits > 0u);
+
+        if (!has_body_obstacle && !is_drop_off &&
+            (overhead_hits > 0u || clean_overhead_beam || obstacle_height < min_clearance_))
         {
-          make_free = true;
-          if (overhead_hits > 0u || step_height > robot_height_) {
-            // Require observed floor within +-0.20 m (+-4 cells) so upper-ring hits on
-            // solid static_layer walls do not trigger false overhead clearance.
+          vertical_is_lethal = false;
+          if (overhead_hits > 0u || clean_overhead_beam) {
+            // Require observed floor within +-0.30 m (+-6 cells) so upper-ring hits on
+            // solid static_layer walls do not trigger false overhead clearance while
+            // sparse tunnel floor scans reliably clear 250mm beams.
             bool has_near_ground = (cell.ground_height_count > 0u);
-            for (int dx = -4; dx <= 4 && !has_near_ground; ++dx) {
-              for (int dy = -4; dy <= 4 && !has_near_ground; ++dy) {
+            for (int dx = -6; dx <= 6 && !has_near_ground; ++dx) {
+              for (int dy = -6; dy <= 6 && !has_near_ground; ++dy) {
                 if (dx == 0 && dy == 0) continue;
                 auto g_it = cells_.find(packXY(xi + dx, yi + dy));
                 if (g_it != cells_.end() && g_it->second.ground_height_count > 0u) {
@@ -426,11 +524,81 @@ void GroundConsistencyLayer::updateBounds(
             }
             is_overhead_free = has_near_ground;
           }
-        } else {
+        }
+      } else if (has_robot_local_ground_z_ &&
+                 cell.obstacle_min_height < std::numeric_limits<double>::max() &&
+                 (cell.obstacle_min_height - robot_local_ground_z_) > robot_height_)
+      {
+        // Far-range overhead beam before local floor hits arrive: if lowest point is strictly
+        // above robot_local_ground_z_ + robot_height_, keep FREE instead of false LETHAL.
+        vertical_is_lethal = false;
+        is_overhead_free = true;
+      }
+
+      // Schmitt trigger hysteresis + minimum obstacle hold time
+      if (!cell.is_occupied) {
+        if (above_occ && vertical_is_lethal) {
+          // Only latch hysteresis when ground_found is confirmed; far-range overhead beams
+          // with no floor observed yet should not permanently lock as occupied.
+          if (ground_found) {
+            cell.is_occupied = true;
+            cell.last_lethal_ns = now_ns;
+          }
           make_lethal = true;
+        } else {
+          make_free = true;
         }
       } else {
-        // All tiers failed: conservative LETHAL
+        if (is_overhead_free || (ground_found && !vertical_is_lethal)) {
+          cell.is_occupied = false;
+          make_free = true;
+        } else {
+          const bool hold_elapsed = (now_ns == 0) || ((now_ns - cell.last_lethal_ns) >= min_hold_ns);
+          const bool below_free =
+            (ng < nonground_free_thresh_) || (p_occ < nonground_free_prob_thresh_);
+          if (below_free && hold_elapsed) {
+            cell.is_occupied = false;
+            make_free = true;
+          } else {
+            if (had_nonground_hit && vertical_is_lethal) {
+              cell.last_lethal_ns = now_ns;
+            }
+            make_lethal = true;
+          }
+        }
+      }
+    }
+
+    // Bidirectional ground-step & cliff-edge detection (+-4 cells = +-0.20 m):
+    // Requires BOTH cells to have fresh ground confidence (ground_score >= 3.0),
+    // |dz| > max(max_drop_height_, 0.16), and steep slope > tan(30 deg) = 0.577,
+    // so 14-18 deg tunnel ramps never trigger false obstacles.
+    if (!make_lethal && !is_overhead_free &&
+        cell.ground_height_count > 0u && cell.ground_score >= 3.0f)
+    {
+      const double ground_avg_self =
+        cell.ground_height_sum / static_cast<double>(cell.ground_height_count);
+      const double step_thresh = std::max(max_drop_height_, 0.16);
+      bool ground_step_edge = false;
+      for (int dx = -4; dx <= 4 && !ground_step_edge; ++dx) {
+        for (int dy = -4; dy <= 4 && !ground_step_edge; ++dy) {
+          if (dx == 0 && dy == 0) continue;
+          auto n_it = cells_.find(packXY(xi + dx, yi + dy));
+          if (n_it != cells_.end() &&
+              n_it->second.ground_height_count > 0u &&
+              n_it->second.ground_score >= 3.0f)
+          {
+            const double ground_avg_n =
+              n_it->second.ground_height_sum / static_cast<double>(n_it->second.ground_height_count);
+            const double abs_dz = std::abs(ground_avg_self - ground_avg_n);
+            const double dist_xy = std::hypot(static_cast<double>(dx), static_cast<double>(dy)) * res;
+            if (abs_dz > step_thresh && dist_xy > 1e-3 && (abs_dz / dist_xy) > 0.577) {
+              ground_step_edge = true;
+            }
+          }
+        }
+      }
+      if (ground_step_edge) {
         make_lethal = true;
       }
     }
@@ -455,15 +623,46 @@ void GroundConsistencyLayer::updateBounds(
     }
 
     // Update bounds
-    local_min_x = std::min(local_min_x, wx);
-    local_max_x = std::max(local_max_x, wx);
-    local_min_y = std::min(local_min_y, wy);
-    local_max_y = std::max(local_max_y, wy);
+    expandBounds(wx, wy);
 
     ++it;
   }
 
-  // Propagate overhead clearance to adjacent confirmed FREE_SPACE floor cells (±0.25 m)
+  // Despeckle isolated single-cell noise: only suppress a LETHAL cell if it has
+  // neither another LETHAL neighbor nor supporting nonground evidence (>= 2.0) within +-3 cells (+-0.15 m).
+  std::vector<WorldKey> isolated_noise_keys;
+  for (const auto & kv : cells_) {
+    if (kv.second.computed_cost != nav2_costmap_2d::LETHAL_OBSTACLE) {
+      continue;
+    }
+    const int32_t cxi = unpackX(kv.first);
+    const int32_t cyi = unpackY(kv.first);
+    bool has_support = false;
+    for (int dx = -3; dx <= 3 && !has_support; ++dx) {
+      for (int dy = -3; dy <= 3 && !has_support; ++dy) {
+        if (dx == 0 && dy == 0) continue;
+        auto n_it = cells_.find(packXY(cxi + dx, cyi + dy));
+        if (n_it != cells_.end() &&
+            (n_it->second.computed_cost == nav2_costmap_2d::LETHAL_OBSTACLE ||
+             n_it->second.nonground_score >= 2.0f))
+        {
+          has_support = true;
+        }
+      }
+    }
+    if (!has_support) {
+      isolated_noise_keys.push_back(kv.first);
+    }
+  }
+  for (const WorldKey nk : isolated_noise_keys) {
+    auto it = cells_.find(nk);
+    if (it != cells_.end()) {
+      it->second.computed_cost = nav2_costmap_2d::FREE_SPACE;
+      it->second.is_occupied = false;
+    }
+  }
+
+  // Propagate overhead clearance to adjacent confirmed FREE_SPACE floor cells (±0.30 m)
   // so sparse LiDAR hits on a doorway lintel still clear static_layer under the doorway
   // without ever clearing real static_layer walls (which lack local ground_height_count > 0).
   constexpr int kOverheadPropagateRadius = 6;
@@ -566,10 +765,17 @@ void GroundConsistencyLayer::groundCloudCallback(
 
     const double sx = tf_stamped.transform.translation.x;
     const double sy = tf_stamped.transform.translation.y;
+    const double sz = tf_stamped.transform.translation.z;
     const double ray_step = res * 1.5;
+    double near_ground_z_sum = 0.0;
+    uint32_t near_ground_z_cnt = 0;
 
     for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
       tf2::Vector3 gp = transform(tf2::Vector3(*iter_x, *iter_y, *iter_z));
+      if (std::hypot(gp.x() - sx, gp.y() - sy) <= 2.0) {
+        near_ground_z_sum += gp.z();
+        near_ground_z_cnt += 1u;
+      }
 
       WorldKey key = worldKey(gp.x(), gp.y(), res);
       auto & cell = cells_[key];
@@ -582,8 +788,8 @@ void GroundConsistencyLayer::groundCloudCallback(
       cell.ground_height_sum += gp.z();
       cell.ground_height_count += 1u;
 
-      // Instant raycast clearing: a laser ray reaching a ground point proves the 2D corridor
-      // in front of it is free of body-height dynamic obstacles.
+      // Per-frame deduplicated 3D-aware raycast marking: only mark a cell for single
+      // miss-decay if the 3D ray intersects its obstacle Z-band.
       const double dx = gp.x() - sx;
       const double dy = gp.y() - sy;
       const double dist = std::hypot(dx, dy);
@@ -595,13 +801,29 @@ void GroundConsistencyLayer::groundCloudCallback(
           WorldKey rkey = worldKey(sx + ux * d, sy + uy * d, res);
           if (rkey == key) continue;
           auto r_it = cells_.find(rkey);
-          if (r_it != cells_.end() && r_it->second.nonground_score > 0.0f && !r_it->second.is_overhead_free) {
-            r_it->second.nonground_score *= 0.5f;
+          if (r_it != cells_.end() &&
+              r_it->second.nonground_score > 0.0f &&
+              !r_it->second.is_overhead_free &&
+              r_it->second.obstacle_min_height <= r_it->second.obstacle_max_height)
+          {
+            const double ray_z = sz + (d / dist) * (gp.z() - sz);
+            if (ray_z >= r_it->second.obstacle_min_height - 0.10 &&
+                ray_z <= r_it->second.obstacle_max_height + 0.10)
+            {
+              r_it->second.ray_cleared_frame = true;
+            }
           }
         }
       }
     }
-    have_new_data_ = true;
+    if (near_ground_z_cnt >= 5u) {
+      const double frame_z = near_ground_z_sum / static_cast<double>(near_ground_z_cnt);
+      robot_local_ground_z_ = has_robot_local_ground_z_
+        ? (0.7 * robot_local_ground_z_ + 0.3 * frame_z)
+        : frame_z;
+      has_robot_local_ground_z_ = true;
+    }
+    have_new_ground_ = true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(node->get_logger(),
       "GroundConsistencyLayer: Failed to process ground cloud: %s", e.what());
@@ -647,14 +869,12 @@ void GroundConsistencyLayer::nongroundCloudCallback(
     std::lock_guard<std::mutex> lock(mutex_);
 
     for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
-      // Apply maximum height filter on raw points before transformation
-      // Filter operates in the source frame (typically base_link/lidar frame).
-      // Useful for filtering sky/ceiling points before costly transformation.
-      if (*iter_z > maximum_height_filter_) {
+      tf2::Vector3 gp = transform(tf2::Vector3(*iter_x, *iter_y, *iter_z));
+
+      // Apply maximum height filter in global_frame_ after TF transformation
+      if (gp.z() > maximum_height_filter_) {
         continue;
       }
-
-      tf2::Vector3 gp = transform(tf2::Vector3(*iter_x, *iter_y, *iter_z));
 
       WorldKey key = worldKey(gp.x(), gp.y(), res);
       auto & cell = cells_[key];
@@ -668,7 +888,7 @@ void GroundConsistencyLayer::nongroundCloudCallback(
         cell.z_hist_frame[zbin]++;
       }
     }
-    have_new_data_ = true;
+    have_new_nonground_ = true;
   } catch (const std::exception & e) {
     RCLCPP_ERROR(node->get_logger(),
       "GroundConsistencyLayer: Failed to process non-ground cloud: %s", e.what());

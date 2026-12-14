@@ -1,0 +1,7 @@
+<library path="nav2_rog_terrain_costmap_plugin">
+  <class name="nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
+         type="nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
+         base_class_type="nav2_costmap_2d::Layer">
+    <description>Robocentric 3D sliding-window occupancy and local-tangent-plane terrain costmap layer.</description>
+  </class>
+</library>

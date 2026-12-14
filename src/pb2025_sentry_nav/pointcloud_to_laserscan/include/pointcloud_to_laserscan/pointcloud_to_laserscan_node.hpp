@@ -57,19 +57,18 @@
 
 #include "pointcloud_to_laserscan/visibility_control.h"
 
-namespace pointcloud_to_laserscan
-{
+namespace pointcloud_to_laserscan {
 typedef tf2_ros::MessageFilter<sensor_msgs::msg::PointCloud2> MessageFilter;
 
 /**
-* Class to process incoming pointclouds into laserscans.
-* Some initial code was pulled from the defunct turtlebot pointcloud_to_laserscan implementation.
-*/
-class PointCloudToLaserScanNode : public rclcpp::Node
-{
+ * Class to process incoming pointclouds into laserscans.
+ * Some initial code was pulled from the defunct turtlebot
+ * pointcloud_to_laserscan implementation.
+ */
+class PointCloudToLaserScanNode : public rclcpp::Node {
 public:
   POINTCLOUD_TO_LASERSCAN_PUBLIC
-  explicit PointCloudToLaserScanNode(const rclcpp::NodeOptions & options);
+  explicit PointCloudToLaserScanNode(const rclcpp::NodeOptions &options);
 
   ~PointCloudToLaserScanNode() override;
 
@@ -91,13 +90,15 @@ private:
   int input_queue_size_;
   std::string target_frame_;
   double tolerance_;
-  double min_height_, max_height_, min_intensity_, max_intensity_, angle_min_, angle_max_, angle_increment_, scan_time_, range_min_,
-    range_max_;
+  double min_height_, max_height_, min_intensity_, max_intensity_, angle_min_,
+      angle_max_, angle_increment_, scan_time_, range_min_, range_max_;
   bool use_inf_;
-  bool publish_empty_scans_;
+  bool enable_overhead_filter_;
   double inf_epsilon_;
+  double overhead_robot_height_;
+  double overhead_cell_size_;
 };
 
-}  // namespace pointcloud_to_laserscan
+} // namespace pointcloud_to_laserscan
 
-#endif  // POINTCLOUD_TO_LASERSCAN__POINTCLOUD_TO_LASERSCAN_NODE_HPP_
+#endif // POINTCLOUD_TO_LASERSCAN__POINTCLOUD_TO_LASERSCAN_NODE_HPP_

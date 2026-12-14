@@ -130,7 +130,7 @@ def generate_launch_description():
     declare_rviz_config_file_cmd = DeclareLaunchArgument(
         "rviz_config_file",
         default_value=os.path.join(
-            bringup_dir, "rviz", "nav2_simulation_ground_view.rviz"
+            bringup_dir, "rviz", "nav2_simulation_rog_view.rviz"
         ),
         description="Full path to the RVIZ config file to use",
     )
@@ -141,8 +141,8 @@ def generate_launch_description():
 
     declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
         "use_ground_segmentation",
-        default_value="True",
-        description="Whether to start ground_segmentation_ros2 for hole-passing perception in simulation",
+        default_value="False",
+        description="Whether to start legacy ground_segmentation_ros2 (disabled when using RogTerrainLayer on registered_scan)",
     )
 
     start_velodyne_convert_tool = Node(
@@ -186,6 +186,22 @@ def generate_launch_description():
         ],
     )
 
+    start_rog_terrain_perception_cmd = GroupAction(
+        condition=IfCondition(PythonExpression(["not ", use_ground_segmentation])),
+        actions=[
+            PushRosNamespace(namespace=namespace),
+            SetRemap("/tf", "tf"),
+            SetRemap("/tf_static", "tf_static"),
+            Node(
+                package="rog_terrain_perception",
+                executable="rog_terrain_perception_node",
+                name="rog_terrain_perception",
+                output="screen",
+                parameters=[configured_params],
+            ),
+        ],
+    )
+
     rviz_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(launch_dir, "rviz_launch.py")),
         condition=IfCondition(use_rviz),
@@ -208,9 +224,8 @@ def generate_launch_description():
             "autostart": autostart,
             "use_composition": use_composition,
             "use_respawn": use_respawn,
-            "use_terrain_analysis": PythonExpression(
-                ["not ", use_ground_segmentation]
-            ),
+            "use_terrain_analysis": "False",
+            "use_ground_segmentation": use_ground_segmentation,
         }.items(),
     )
 
@@ -243,6 +258,7 @@ def generate_launch_description():
     # Add the actions to launch all of the navigation nodes
     ld.add_action(start_velodyne_convert_tool)
     ld.add_action(start_ground_segmentation_cmd)
+    ld.add_action(start_rog_terrain_perception_cmd)
     ld.add_action(bringup_cmd)
     ld.add_action(joy_teleop_cmd)
     ld.add_action(rviz_cmd)

@@ -269,49 +269,100 @@ private:
         // are not distorted by coarse cell averaging.
         final_non_ground_points->clear();
         const double cell_xy = 0.25;
-        const double inlier_thr = std::max(pre_processor_config.groundInlierThreshold, 0.075);
+        const double inlier_thr = std::max(pre_processor_config.groundInlierThreshold, 0.055);
         auto pack_xy = [](int gx, int gy) -> int64_t {
             return (static_cast<int64_t>(gx) << 32) ^ (static_cast<int64_t>(gy) & 0xffffffffLL);
         };
-        struct ZStats { double sum = 0.0; int cnt = 0; };
-        std::unordered_map<int64_t, ZStats> ground_z_map;
-        ground_z_map.reserve(post_ground_points->points.size());
+        struct PlaneStats {
+            Eigen::Vector3d sum_p = Eigen::Vector3d::Zero();
+            Eigen::Matrix3d sum_pp = Eigen::Matrix3d::Zero();
+            int cnt = 0;
+        };
+        std::unordered_map<int64_t, PlaneStats> ground_plane_map;
+        ground_plane_map.reserve(post_ground_points->points.size());
         for (const auto& gp : post_ground_points->points) {
             int gx = static_cast<int>(std::floor(gp.x / cell_xy));
             int gy = static_cast<int>(std::floor(gp.y / cell_xy));
-            auto& st = ground_z_map[pack_xy(gx, gy)];
-            st.sum += gp.z;
+            Eigen::Vector3d p(gp.x, gp.y, gp.z);
+            auto& st = ground_plane_map[pack_xy(gx, gy)];
+            st.sum_p += p;
+            st.sum_pp.noalias() += p * p.transpose();
             st.cnt += 1;
         }
+        struct LocalPlane {
+            bool valid = false;
+            int found_ring = 0;
+            Eigen::Vector3d c = Eigen::Vector3d::Zero();
+            Eigen::Vector3d n = Eigen::Vector3d::UnitZ();
+        };
+        std::unordered_map<int64_t, LocalPlane> local_plane_cache;
+        auto get_local_plane = [&](int gx, int gy) -> const LocalPlane& {
+            int64_t key = pack_xy(gx, gy);
+            auto cache_it = local_plane_cache.find(key);
+            if (cache_it != local_plane_cache.end()) {
+                return cache_it->second;
+            }
+            LocalPlane lp;
+            Eigen::Vector3d plane_sum_p = Eigen::Vector3d::Zero();
+            Eigen::Matrix3d plane_sum_pp = Eigen::Matrix3d::Zero();
+            int plane_cnt = 0;
+            for (int r = 0; r <= 3; ++r) {
+                Eigen::Vector3d ring_sum_p = Eigen::Vector3d::Zero();
+                int ring_cnt = 0;
+                for (int dx = -r; dx <= r; ++dx) {
+                    for (int dy = -r; dy <= r; ++dy) {
+                        if (r > 0 && std::abs(dx) < r && std::abs(dy) < r) continue;
+                        auto it = ground_plane_map.find(pack_xy(gx + dx, gy + dy));
+                        if (it != ground_plane_map.end()) {
+                            ring_sum_p += it->second.sum_p;
+                            ring_cnt += it->second.cnt;
+                            plane_sum_p += it->second.sum_p;
+                            plane_sum_pp.noalias() += it->second.sum_pp;
+                            plane_cnt += it->second.cnt;
+                        }
+                    }
+                }
+                if (!lp.valid && ring_cnt > 0) {
+                    lp.c = ring_sum_p / static_cast<double>(ring_cnt);
+                    lp.found_ring = r;
+                    lp.valid = true;
+                }
+                if (lp.valid && plane_cnt >= 5) {
+                    break;
+                }
+            }
+            if (lp.valid && plane_cnt >= 5) {
+                Eigen::Vector3d mean = plane_sum_p / static_cast<double>(plane_cnt);
+                Eigen::Matrix3d cov = plane_sum_pp / static_cast<double>(plane_cnt) - mean * mean.transpose();
+                Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+                if (es.info() == Eigen::Success) {
+                    Eigen::Vector3d n = es.eigenvectors().col(0);
+                    if (n.z() < 0.0) n = -n;
+                    if (n.norm() > 1e-6 && n.z() > 0.5) {
+                        lp.n = n.normalized();
+                    }
+                }
+            }
+            return local_plane_cache.emplace(key, lp).first->second;
+        };
         auto append_or_recover = [&](const typename pcl::PointCloud<PointType>::Ptr& src) {
             for (const auto& pt : src->points) {
                 int gx = static_cast<int>(std::floor(pt.x / cell_xy));
                 int gy = static_cast<int>(std::floor(pt.y / cell_xy));
-                double ref_z = z_ground_base;
-                bool found_local = false;
-                for (int r = 0; r <= 2 && !found_local; ++r) {
-                    double sum_z = 0.0;
-                    int cnt_z = 0;
-                    for (int dx = -r; dx <= r; ++dx) {
-                        for (int dy = -r; dy <= r; ++dy) {
-                            if (r > 0 && std::abs(dx) < r && std::abs(dy) < r) continue;
-                            auto it = ground_z_map.find(pack_xy(gx + dx, gy + dy));
-                            if (it != ground_z_map.end()) {
-                                sum_z += it->second.sum;
-                                cnt_z += it->second.cnt;
-                            }
+                const LocalPlane& lp = get_local_plane(gx, gy);
+                if (lp.valid) {
+                    // Ring 3 (±0.75 m) is only allowed at far range (>= 3.5 m) with tighter tolerance
+                    // so sparse far-range LiDAR rings are recovered without swallowing near steps.
+                    if (lp.found_ring <= 2 || std::hypot(pt.x, pt.y) >= 3.5) {
+                        const double thr = (lp.found_ring <= 2) ? inlier_thr : std::min(inlier_thr, 0.045);
+                        Eigen::Vector3d p(pt.x, pt.y, pt.z);
+                        if (std::abs(lp.n.dot(p - lp.c)) <= thr) {
+                            final_ground_points->points.push_back(pt);
+                            continue;
                         }
                     }
-                    if (cnt_z > 0) {
-                        ref_z = sum_z / cnt_z;
-                        found_local = true;
-                    }
                 }
-                if (std::abs(pt.z - ref_z) <= inlier_thr) {
-                    final_ground_points->points.push_back(pt);
-                } else {
-                    final_non_ground_points->points.push_back(pt);
-                }
+                final_non_ground_points->points.push_back(pt);
             }
         };
         append_or_recover(pre_non_ground_points);

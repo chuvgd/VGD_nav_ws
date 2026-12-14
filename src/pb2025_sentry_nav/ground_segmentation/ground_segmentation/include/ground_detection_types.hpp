@@ -125,6 +125,10 @@ struct GridCell
     in_queue = false;
     expanded = false;
     explored = false;
+    terrain_type = TerrainType::UNDEFINED;
+    primitive_type = PrimitiveType::NOISE;
+    centroid.setZero();
+    normal.setZero();
     slope = std::numeric_limits<double>::quiet_NaN();
   }
 };

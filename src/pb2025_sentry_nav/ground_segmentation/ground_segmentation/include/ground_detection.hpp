@@ -510,8 +510,12 @@ void PointCloudGrid<PointT>::getGroundCells()
   for (auto & cellPair : gridCells) {
     GridCell<PointT> & cell = cellPair.second;
 
-    //Too few points
-    if ((cell.points->size() < 3)) {continue;}
+    //Too few points: route to non_ground_cells instead of dropping
+    if ((cell.points->size() < 3)) {
+      cell.terrain_type = TerrainType::OBSTACLE;
+      non_ground_cells.push_back(cellPair.first);
+      continue;
+    }
 
     Index3D cell_id = cellPair.first;
     pcl::compute3DCentroid(*(cell.points), cell.centroid);
@@ -533,6 +537,7 @@ void PointCloudGrid<PointT>::getGroundCells()
         non_ground_cells.push_back(cell_id);
       } else {
         cell.terrain_type = TerrainType::GROUND;
+        cell.normal = Eigen::Vector3d::UnitZ();
         PointT centroid3d;
 
         centroid3d.x = cell.centroid[0];
@@ -581,6 +586,7 @@ void PointCloudGrid<PointT>::getGroundCells()
 
       if (angle_rad > ((90 - grid_config.slopeThresholdDegrees) * (M_PI / 180))) {
         cell.terrain_type = TerrainType::GROUND;
+        cell.normal = Eigen::Vector3d::UnitZ();
         PointT centroid3d;
 
         centroid3d.x = cell.centroid[0];
@@ -732,11 +738,34 @@ using Neighbor = std::pair<size_t, double>;
       if (grid_config.processing_phase == 2) {
         // Reject neighbor if centroid height difference is too large
         // Height continuity constraint
-        double dz =
-            std::abs(curr_centroid.z - neighbor.centroid[2]);
+        Eigen::Vector3d diff(
+          neighbor.centroid[0] - curr_centroid.x,
+          neighbor.centroid[1] - curr_centroid.y,
+          neighbor.centroid[2] - curr_centroid.z);
+        double dz = std::abs(diff.z());
 
         if (dz > grid_config.maxGroundHeightDeviation)
           continue;
+
+        // Step-vs-ramp separation: on a horizontal step (e.g. 12-20cm highland terrace),
+        // both cells have near-vertical normals so point-to-plane deviation equals |dz|,
+        // whereas on a continuous 15-18 deg ramp the tilted plane normal keeps deviation small.
+        double dist_xy = std::hypot(diff.x(), diff.y());
+        if (dz > 0.09) {
+          double dev_curr = (current_cell.normal.norm() > 1e-6)
+            ? std::abs(current_cell.normal.normalized().dot(diff))
+            : dz;
+          double dev_nb = (neighbor.normal.norm() > 1e-6)
+            ? std::abs(neighbor.normal.normalized().dot(diff))
+            : dz;
+          if (std::min(dev_curr, dev_nb) > 0.09) {
+            continue;
+          }
+          double max_slope_tan = std::tan(grid_config.slopeThresholdDegrees * M_PI / 180.0);
+          if (dist_xy > 1e-3 && (dz / dist_xy) > max_slope_tan * 1.15) {
+            continue;
+          }
+        }
       }
 
       if (neighbor.terrain_type == TerrainType::GROUND) {
@@ -815,25 +844,29 @@ std::pair<typename pcl::PointCloud<PointT>::Ptr,
       pcl::compute3DCentroid(*(ground_inliers), centroid);
 
       // For each candidate ground cell:
-      double cell_z = centroid[2];
-      std::vector<double> neighbor_zs;
+      std::vector<double> plane_devs;
       for (const auto & offset : neighbor_offsets) {
         Index3D nidx = cell_id + offset;
         if (!checkIndex3DInGrid(nidx)) {continue;}
         const auto & ncell = gridCells[nidx];
-        if (ncell.terrain_type == TerrainType::GROUND) {
-          neighbor_zs.push_back(ncell.centroid[2]);
+        if (ncell.terrain_type == TerrainType::GROUND && !ncell.points->empty()) {
+          Eigen::Vector3d diff = centroid.template head<3>() - ncell.centroid.template head<3>();
+          if (ncell.normal.norm() > 1e-6) {
+            plane_devs.push_back(std::abs(ncell.normal.normalized().dot(diff)));
+          } else {
+            plane_devs.push_back(std::abs(diff.z()));
+          }
         }
       }
 
-      if (neighbor_zs.empty()) {
+      if (plane_devs.empty()) {
         *non_ground_points += *cell.points;
         continue;
       }
 
-      double local_ref = *std::min_element(neighbor_zs.begin(), neighbor_zs.end());
+      double min_plane_dev = *std::min_element(plane_devs.begin(), plane_devs.end());
 
-      if (std::abs(cell_z - local_ref) > grid_config.maxGroundHeightDeviation) {
+      if (min_plane_dev > grid_config.maxGroundHeightDeviation) {
         *non_ground_points += *cell.points;
         continue;
       }
@@ -862,34 +895,26 @@ std::pair<typename pcl::PointCloud<PointT>::Ptr,
     *non_ground_points += *non_ground_inliers;
   }
 
-  if (grid_config.processing_phase == 1)
+  for (const auto & cell_id : non_ground_cells)
   {
-    for (const auto & cell_id : non_ground_cells)
-    {
-      const GridCell<PointT> & cell = gridCells[cell_id];
+    const GridCell<PointT> & cell = gridCells[cell_id];
 
-      Index3D nearest_ground_id;
+    Index3D nearest_ground_id;
 
-      if (!findNearestGroundNeighbor(cell_id, nearest_ground_id)) {
-          *non_ground_points += *cell.points;
-        continue;
-      }
-
-      const auto & gcell = gridCells[nearest_ground_id];
-
-      for (const auto & pt : cell.points->points)
-      {
-          if (pointIsGroundWrtCell(pt, gcell))
-              ground_points->push_back(pt);
-          else
-              non_ground_points->push_back(pt);
-      }
+    if (!findNearestGroundNeighbor(cell_id, nearest_ground_id)) {
+      *non_ground_points += *cell.points;
+      continue;
     }
-  }
-  else
-  {
-    for (const auto & cell_id : non_ground_cells) {
-        *non_ground_points += *gridCells[cell_id].points;
+
+    const auto & gcell = gridCells[nearest_ground_id];
+
+    for (const auto & pt : cell.points->points)
+    {
+      if (pointIsGroundWrtCell(pt, gcell)) {
+        ground_points->push_back(pt);
+      } else {
+        non_ground_points->push_back(pt);
+      }
     }
   }
   return std::make_pair(ground_points, non_ground_points);
