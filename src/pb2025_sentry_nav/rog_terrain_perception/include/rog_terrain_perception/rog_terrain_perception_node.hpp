@@ -2,12 +2,14 @@
 #define ROG_TERRAIN_PERCEPTION__ROG_TERRAIN_PERCEPTION_NODE_HPP_
 
 #include <Eigen/Dense>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "tf2_ros/buffer.h"
@@ -30,11 +32,36 @@ public:
       const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
 
 private:
+  struct ColInfo {
+    bool valid{false};
+    bool has_surface{false};
+    bool has_body_obs{false};
+    bool has_lower_body_obs{false};
+    bool has_upper_body_only{false};
+    bool has_overhead{false};
+    bool ground_backed_overhead{false};
+    double wx{0.0};
+    double wy{0.0};
+    double z_low{0.0};
+    double z_surf{0.0};
+    float col_last_hit_time{0.0f};
+    uint64_t occ_mask{0};
+    Eigen::Vector3d first_body_pt{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d first_overhead_pt{Eigen::Vector3d::Zero()};
+  };
+
   void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void processAndPublish();
+  void processAndPublish(const rclcpp::Time &stamp, float cur_time_rel,
+                         double r_x, double r_y, double r_z);
   void slideWindow(int new_gx, int new_gy, int new_gz);
   void clearVoxel(int gx, int gy, int gz);
-  inline size_t ringIndex(int gx, int gy, int gz) const;
+  void clearSelfCylinder(double rx, double ry, double rz);
+  void castRayDDA(double sx, double sy, double sz, double ex, double ey,
+                  double ez, int egx, int egy, int egz, bool has_endpoint_hit,
+                  float cur_time_rel);
+  void clearDynamicObstaclesAngular(double sx, double sy, double sz, double r_z,
+                                    float cur_time_rel);
+  inline size_t colIndex(int gx, int gy) const;
 
   // Parameters
   std::string cloud_topic_;
@@ -45,23 +72,43 @@ private:
   double publish_rate_{10.0};
 
   double resolution_{0.05};
+  double inv_resolution_{20.0};
   double window_size_x_{12.0};
   double window_size_y_{12.0};
-  double window_size_z_{2.5};
+  double window_size_z_{3.0};
+  double z_lower_margin_{0.80};
 
-  int l_hit_{25};
-  int l_miss_{8};
-  int l_min_{-80};
-  int l_max_{150};
+  int l_hit_{22};
+  int l_miss_{20};
+  int l_min_{-15};
+  int l_max_{45};
   int l_occ_thresh_{20};
 
-  double min_clearance_{0.08};
+  // Split temporal decay (STVL principle): slow for ground, faster for body
+  double ground_decay_keep_{6.0};
+  double ground_decay_clear_{12.0};
+  double body_decay_keep_{1.2};
+  double body_decay_clear_{2.0};
+
+  // Angular-bin visibility clearing (CMU terrain_analysis clearDyObs)
+  bool enable_angular_clearing_{true};
+  double angular_clear_range_{6.0};
+  double angular_clear_margin_{0.25};
+  double angular_clear_min_age_{0.40};
+
+  double min_clearance_{0.10};
   double robot_height_{0.235};
-  double overhead_max_height_{0.80};
-  double max_slope_deg_{18.5};
+  double overhead_max_height_{1.20};
+  double max_slope_deg_{22.0};
+  double step_height_thresh_{0.11};
   double max_drop_height_{0.14};
-  double drop_slope_tan_{0.445};
+  double drop_slope_tan_{0.45};
+  double drop_lookahead_dist_{0.40};
+  double terrain_analysis_max_range_{3.2};
+  int min_body_obs_neighbors_{2};
   double max_data_range_{10.0};
+  double self_filter_radius_{0.45};
+  double self_filter_height_{0.65};
   bool enable_raycasting_{true};
 
   // Ring-buffer dimensions
@@ -73,20 +120,65 @@ private:
   std::vector<int16_t> log_odds_;
   std::vector<uint32_t> last_hit_frame_;
   std::vector<uint32_t> last_miss_frame_;
+  std::vector<float> last_hit_time_;
+  std::vector<float> last_miss_time_;
+  std::vector<uint16_t> col_occ_count_;
+  std::vector<uint8_t> obs_confirm_cnt_;
+  std::vector<uint8_t> obs_active_;
+  std::vector<uint8_t> obs_sem_;
+  std::vector<float> obs_z_;
+  std::vector<uint8_t> ov_confirm_cnt_;
+  std::vector<uint8_t> ov_active_;
+  std::vector<float> ov_z_;
   uint32_t frame_id_{1};
+  bool time_origin_set_{false};
+  double time_origin_sec_{0.0};
+  bool has_published_{false};
+  double last_publish_sec_{0.0};
+
+  // Angular-bin max-range image (1 deg azimuth x 2 deg elevation)
+  static constexpr int kAzBins = 360;
+  static constexpr int kElBins = 45; // [-30 deg, +60 deg)
+  static constexpr double kElMinDeg = -30.0;
+  static constexpr double kElStepDeg = 2.0;
+  std::vector<float> bin_max_range_;
+
+  // Reusable per-frame scratch buffers (avoid per-tick heap allocations)
+  std::vector<int> wz_lut_;
+  std::vector<double> z_world_lut_;
+  std::vector<ColInfo> cols_;
+  std::vector<double> ground_z_;
+  std::vector<double> ground_z_smooth_;
+  std::vector<uint8_t> ground_valid_;
+  std::vector<uint8_t> ground_gap_dist_;
+  std::vector<int> bfs_queue_;
+  std::vector<uint8_t> raw_body_obs_;
+  std::vector<double> z_smooth_;
+  std::vector<uint8_t> z_smooth_valid_;
+  std::vector<SemanticType> sem_grid_;
+  std::vector<uint8_t> active_obs_grid_;
+  std::vector<int8_t> terrain_grid_buf_;
+  std::vector<Eigen::Vector3d> ground_pts_buf_;
+  std::vector<Eigen::Vector3d> obs_pts_buf_;
+  std::vector<Eigen::Vector3d> overhead_pts_buf_;
+  std::vector<std::array<float, 4>> debug_pts_buf_;
+
+  // Precomputed 7x7 neighbor distance LUT (dx, dy in [-3, 3], +/-0.15m)
+  static constexpr int kSlopeRadius = 3;
+  static constexpr int kSlopeSize = 2 * kSlopeRadius + 1;
+  std::array<double, kSlopeSize * kSlopeSize> nbr_dist_lut_{};
 
   // ROS / TF
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr terrain_grid_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr ground_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr obstacle_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr overhead_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr layer_type_pub_;
-  rclcpp::TimerBase::SharedPtr timer_;
 
   std::mutex mutex_;
-  bool has_new_cloud_{false};
 };
 
 } // namespace rog_terrain_perception

@@ -1,9 +1,14 @@
 cmake_minimum_required(VERSION 3.8)
 project(rog_terrain_perception)
 
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
@@ -26,6 +31,7 @@ target_compile_features(rog_terrain_perception_node PUBLIC cxx_std_17)
 ament_target_dependencies(rog_terrain_perception_node
   rclcpp
   sensor_msgs
+  nav_msgs
   geometry_msgs
   tf2
   tf2_ros

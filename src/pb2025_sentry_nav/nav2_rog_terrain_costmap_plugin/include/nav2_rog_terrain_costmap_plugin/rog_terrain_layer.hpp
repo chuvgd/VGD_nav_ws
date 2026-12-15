@@ -2,24 +2,18 @@
 #define NAV2_ROG_TERRAIN_COSTMAP_PLUGIN__ROG_TERRAIN_LAYER_HPP_
 
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "geometry_msgs/msg/point.hpp"
 #include "nav2_costmap_2d/costmap_layer.hpp"
 #include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "rclcpp/rclcpp.hpp"
-#include "sensor_msgs/msg/point_cloud2.hpp"
-#include "tf2_ros/buffer.h"
-#include "tf2_ros/transform_listener.h"
 
 namespace nav2_rog_terrain_costmap_plugin {
-
-using WorldKey = uint64_t;
 
 class RogTerrainLayer : public nav2_costmap_2d::CostmapLayer {
 public:
@@ -30,6 +24,10 @@ public:
   void activate() override;
   void deactivate() override;
   void reset() override;
+  void matchSize() override;
+  void updateOrigin(double new_origin_x, double new_origin_y) override;
+  void clearArea(int start_x, int start_y, int end_x, int end_y,
+                 bool invert) override;
 
   void updateBounds(double robot_x, double robot_y, double robot_yaw,
                     double *min_x, double *min_y, double *max_x,
@@ -41,46 +39,30 @@ public:
   bool isClearable() override { return true; }
 
 private:
-  struct CellState {
-    float ground_score{0.0f};
-    float obstacle_score{0.0f};
-    float overhead_score{0.0f};
-    uint8_t computed_cost{0};
-    bool is_overhead_free{false};
-  };
+  void gridCallback(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg);
+  void clearActiveCells(double *min_x, double *min_y, double *max_x,
+                        double *max_y);
 
-  void groundCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void
-  obstacleCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void
-  overheadCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void ingestCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg,
-                   int kind); // 0=ground, 1=obstacle, 2=overhead
-
-  std::string ground_topic_;
-  std::string obstacle_topic_;
-  std::string overhead_topic_;
+  std::string terrain_grid_topic_;
   std::string global_frame_;
-  double tf_timeout_{0.1};
-
-  double max_data_range_{12.0};
-  float hit_inc_{5.0f};
-  float decay_rate_{0.75f};
-  float occ_thresh_{3.0f};
-  float max_score_{20.0f};
+  double transform_tolerance_{0.25};
+  double max_data_range_{6.0};
+  double observation_timeout_{2.0};
   bool footprint_clearing_enabled_{true};
 
-  std::unordered_map<WorldKey, CellState> cells_;
+  // Compact list of cell indices currently stamped (!= NO_INFORMATION).
+  std::vector<uint32_t> active_indices_;
   std::vector<geometry_msgs::msg::Point> transformed_footprint_;
 
-  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr ground_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr obstacle_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr overhead_sub_;
+  // Latest received terrain OccupancyGrid snapshot and last applied snapshot.
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr latest_grid_;
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr last_applied_grid_;
 
+  // Last grid reception timestamp (ns) for observation_timeout_ freshness.
+  int64_t last_msg_time_ns_{-1};
+
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_sub_;
   std::mutex mutex_;
-  bool has_new_data_{false};
 };
 
 } // namespace nav2_rog_terrain_costmap_plugin

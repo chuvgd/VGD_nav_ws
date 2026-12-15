@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <unordered_map>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "tf2/LinearMath/Transform.h"
@@ -20,34 +19,45 @@ inline int wrapCoord(int v, int n) {
   return r < 0 ? r + n : r;
 }
 
-inline int64_t packMacro(int mx, int my) {
-  return (static_cast<int64_t>(mx) << 32) ^
-         (static_cast<int64_t>(my) & 0xffffffffLL);
-}
-
-void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_global,
-                  const tf2::Transform &tf_to_target,
+void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_odom,
                   const std::string &frame_id, const rclcpp::Time &stamp,
                   sensor_msgs::msg::PointCloud2 &out) {
   out.header.frame_id = frame_id;
   out.header.stamp = stamp;
   out.height = 1;
-  out.width = static_cast<uint32_t>(pts_global.size());
+  out.width = static_cast<uint32_t>(pts_odom.size());
   out.is_dense = true;
   sensor_msgs::PointCloud2Modifier mod(out);
   mod.setPointCloud2FieldsByString(1, "xyz");
-  mod.resize(pts_global.size());
+  mod.resize(pts_odom.size());
   sensor_msgs::PointCloud2Iterator<float> ox(out, "x"), oy(out, "y"),
       oz(out, "z");
-  for (const auto &gp : pts_global) {
-    const tf2::Vector3 rp = tf_to_target(tf2::Vector3(gp.x(), gp.y(), gp.z()));
-    *ox = static_cast<float>(rp.x());
-    *oy = static_cast<float>(rp.y());
-    *oz = static_cast<float>(rp.z());
+  for (const auto &gp : pts_odom) {
+    *ox = static_cast<float>(gp.x());
+    *oy = static_cast<float>(gp.y());
+    *oz = static_cast<float>(gp.z());
     ++ox;
     ++oy;
     ++oz;
   }
+}
+
+inline bool computeAngularBin(double dx, double dy, double dz, double dist,
+                              int kAzBins, int kElBins, double kElMinDeg,
+                              double kElStepDeg, int &az_bin, int &el_bin) {
+  if (dist < 1e-4) {
+    return false;
+  }
+  constexpr double kRadToDeg = 180.0 / M_PI;
+  const double az_deg = std::atan2(dy, dx) * kRadToDeg + 180.0; // [0, 360)
+  const double sin_el = std::clamp(dz / dist, -1.0, 1.0);
+  const double el_deg = std::asin(sin_el) * kRadToDeg;
+  az_bin = static_cast<int>(std::floor(az_deg)) % kAzBins;
+  if (az_bin < 0) {
+    az_bin += kAzBins;
+  }
+  el_bin = static_cast<int>(std::floor((el_deg - kElMinDeg) / kElStepDeg));
+  return (el_bin >= 0 && el_bin < kElBins);
 }
 } // namespace
 
@@ -65,44 +75,110 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   publish_rate_ = declare_parameter<double>("publish_rate", 10.0);
 
   resolution_ = std::max(0.02, declare_parameter<double>("resolution", 0.05));
+  inv_resolution_ = 1.0 / resolution_;
   window_size_x_ = declare_parameter<double>("window_size_x", 12.0);
   window_size_y_ = declare_parameter<double>("window_size_y", 12.0);
-  window_size_z_ = declare_parameter<double>("window_size_z", 2.5);
+  window_size_z_ = declare_parameter<double>("window_size_z", 3.0);
+  z_lower_margin_ = declare_parameter<double>("z_lower_margin", 0.80);
 
-  l_hit_ = declare_parameter<int>("l_hit", 25);
-  l_miss_ = declare_parameter<int>("l_miss", 8);
-  l_min_ = declare_parameter<int>("l_min", -80);
-  l_max_ = declare_parameter<int>("l_max", 150);
+  l_hit_ = declare_parameter<int>("l_hit", 22);
+  l_miss_ = declare_parameter<int>("l_miss", 20);
+  l_min_ = declare_parameter<int>("l_min", -15);
+  l_max_ = declare_parameter<int>("l_max", 45);
   l_occ_thresh_ = declare_parameter<int>("l_occ_thresh", 20);
 
-  min_clearance_ = declare_parameter<double>("min_clearance", 0.08);
+  ground_decay_keep_ = declare_parameter<double>("ground_decay_keep", 6.0);
+  ground_decay_clear_ = declare_parameter<double>("ground_decay_clear", 12.0);
+  body_decay_keep_ = declare_parameter<double>("body_decay_keep", 1.2);
+  body_decay_clear_ = declare_parameter<double>("body_decay_clear", 2.0);
+
+  enable_angular_clearing_ =
+      declare_parameter<bool>("enable_angular_clearing", true);
+  angular_clear_range_ = declare_parameter<double>("angular_clear_range", 6.0);
+  angular_clear_margin_ =
+      declare_parameter<double>("angular_clear_margin", 0.25);
+  angular_clear_min_age_ =
+      declare_parameter<double>("angular_clear_min_age", 0.40);
+
+  min_clearance_ = declare_parameter<double>("min_clearance", 0.10);
   robot_height_ = declare_parameter<double>("robot_height", 0.235);
-  overhead_max_height_ = declare_parameter<double>("overhead_max_height", 0.80);
-  max_slope_deg_ = declare_parameter<double>("max_slope_deg", 18.5);
+  overhead_max_height_ = declare_parameter<double>("overhead_max_height", 1.20);
+  max_slope_deg_ = declare_parameter<double>("max_slope_deg", 22.0);
+  step_height_thresh_ = declare_parameter<double>("step_height_thresh", 0.11);
   max_drop_height_ = declare_parameter<double>("max_drop_height", 0.14);
-  drop_slope_tan_ = declare_parameter<double>("drop_slope_tan", 0.445);
+  drop_slope_tan_ = declare_parameter<double>("drop_slope_tan", 0.45);
+  drop_lookahead_dist_ = declare_parameter<double>("drop_lookahead_dist", 0.40);
+  terrain_analysis_max_range_ =
+      declare_parameter<double>("terrain_analysis_max_range", 3.2);
+  min_body_obs_neighbors_ = declare_parameter<int>("min_body_obs_neighbors", 2);
   max_data_range_ = declare_parameter<double>("max_data_range", 10.0);
+  self_filter_radius_ = declare_parameter<double>("self_filter_radius", 0.45);
+  self_filter_height_ = declare_parameter<double>("self_filter_height", 0.65);
   enable_raycasting_ = declare_parameter<bool>("enable_raycasting", true);
 
   nx_ =
       std::max(20, static_cast<int>(std::round(window_size_x_ / resolution_)));
   ny_ =
       std::max(20, static_cast<int>(std::round(window_size_y_ / resolution_)));
-  nz_ =
-      std::max(10, static_cast<int>(std::round(window_size_z_ / resolution_)));
+  // Clamp nz_ to 64 so every vertical column fits in a 64-bit occupancy mask
+  nz_ = std::clamp(static_cast<int>(std::round(window_size_z_ / resolution_)),
+                   10, 64);
   half_nx_ = nx_ / 2;
   half_ny_ = ny_ / 2;
 
-  const size_t total_voxels = static_cast<size_t>(nx_) *
-                              static_cast<size_t>(ny_) *
-                              static_cast<size_t>(nz_);
+  const size_t total_cols = static_cast<size_t>(nx_) * static_cast<size_t>(ny_);
+  const size_t total_voxels = total_cols * static_cast<size_t>(nz_);
   log_odds_.assign(total_voxels, 0);
   last_hit_frame_.assign(total_voxels, 0);
   last_miss_frame_.assign(total_voxels, 0);
+  last_hit_time_.assign(total_voxels, 0.0f);
+  last_miss_time_.assign(total_voxels, -1e6f);
+  col_occ_count_.assign(total_cols, 0);
+  obs_confirm_cnt_.assign(total_cols, 0);
+  obs_active_.assign(total_cols, 0);
+  obs_sem_.assign(total_cols, static_cast<uint8_t>(SemanticType::UNKNOWN));
+  obs_z_.assign(total_cols, 0.0f);
+  ov_confirm_cnt_.assign(total_cols, 0);
+  ov_active_.assign(total_cols, 0);
+  ov_z_.assign(total_cols, 0.0f);
+
+  bin_max_range_.assign(static_cast<size_t>(kAzBins * kElBins), 0.0f);
+
+  // Preallocate reusable per-frame scratch buffers
+  wz_lut_.resize(static_cast<size_t>(nz_));
+  z_world_lut_.resize(static_cast<size_t>(nz_));
+  cols_.resize(total_cols);
+  ground_z_.resize(total_cols, 0.0);
+  ground_z_smooth_.resize(total_cols, 0.0);
+  ground_valid_.resize(total_cols, 0);
+  ground_gap_dist_.resize(total_cols, 255);
+  bfs_queue_.reserve(total_cols);
+  raw_body_obs_.resize(total_cols, 0);
+  z_smooth_.resize(total_cols, 0.0);
+  z_smooth_valid_.resize(total_cols, 0);
+  sem_grid_.resize(total_cols, SemanticType::UNKNOWN);
+  active_obs_grid_.resize(total_cols, 0);
+  terrain_grid_buf_.resize(total_cols, -1);
+  ground_pts_buf_.reserve(8192);
+  obs_pts_buf_.reserve(4096);
+  overhead_pts_buf_.reserve(1024);
+  debug_pts_buf_.reserve(8192);
+
+  // Precompute 5x5 neighbor distance LUT once
+  for (int dx = -kSlopeRadius; dx <= kSlopeRadius; ++dx) {
+    for (int dy = -kSlopeRadius; dy <= kSlopeRadius; ++dy) {
+      const int idx = (dx + kSlopeRadius) * kSlopeSize + (dy + kSlopeRadius);
+      nbr_dist_lut_[static_cast<size_t>(idx)] =
+          std::hypot(static_cast<double>(dx), static_cast<double>(dy)) *
+          resolution_;
+    }
+  }
 
   tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
+  terrain_grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
+      "rog_terrain/terrain_grid", rclcpp::QoS(1).reliable());
   ground_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
       "rog_terrain/ground_points", rclcpp::SensorDataQoS());
   obstacle_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
@@ -110,41 +186,95 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   overhead_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
       "rog_terrain/overhead_points", rclcpp::SensorDataQoS());
   layer_type_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "rog_terrain/layer_type", rclcpp::SensorDataQoS());
+      "rog_terrain/layer_type", rclcpp::QoS(5).reliable());
 
   cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       cloud_topic_, rclcpp::SensorDataQoS(),
       std::bind(&RogTerrainPerceptionNode::cloudCallback, this,
                 std::placeholders::_1));
 
-  const auto period =
-      std::chrono::duration<double>(1.0 / std::max(1.0, publish_rate_));
-  timer_ = create_wall_timer(
-      std::chrono::duration_cast<std::chrono::milliseconds>(period),
-      std::bind(&RogTerrainPerceptionNode::processAndPublish, this));
-
   RCLCPP_INFO(get_logger(),
-              "RogTerrainPerceptionNode started: cloud=%s odom=%s "
-              "grid=%dx%dx%d (res=%.2fm)",
+              "RogTerrainPerceptionNode V2 (event-driven) started: cloud=%s "
+              "odom=%s grid=%dx%dx%d (res=%.2fm, z_margin=%.2fm)",
               cloud_topic_.c_str(), odom_frame_.c_str(), nx_, ny_, nz_,
-              resolution_);
+              resolution_, z_lower_margin_);
 }
 
-size_t RogTerrainPerceptionNode::ringIndex(int gx, int gy, int gz) const {
+size_t RogTerrainPerceptionNode::colIndex(int gx, int gy) const {
   const int wx = wrapCoord(gx, nx_);
   const int wy = wrapCoord(gy, ny_);
-  const int wz = wrapCoord(gz, nz_);
-  return (static_cast<size_t>(wx) * static_cast<size_t>(ny_) +
-          static_cast<size_t>(wy)) *
-             static_cast<size_t>(nz_) +
-         static_cast<size_t>(wz);
+  return static_cast<size_t>(wx) * static_cast<size_t>(ny_) +
+         static_cast<size_t>(wy);
 }
 
 void RogTerrainPerceptionNode::clearVoxel(int gx, int gy, int gz) {
-  const size_t idx = ringIndex(gx, gy, gz);
+  const int wx = wrapCoord(gx, nx_);
+  const int wy = wrapCoord(gy, ny_);
+  const int wz = wrapCoord(gz, nz_);
+  const size_t cidx = static_cast<size_t>(wx) * static_cast<size_t>(ny_) +
+                      static_cast<size_t>(wy);
+  const size_t idx = cidx * static_cast<size_t>(nz_) + static_cast<size_t>(wz);
+  if (log_odds_[idx] >= l_occ_thresh_ && col_occ_count_[cidx] > 0) {
+    col_occ_count_[cidx]--;
+  }
   log_odds_[idx] = 0;
   last_hit_frame_[idx] = 0;
   last_miss_frame_[idx] = 0;
+  last_hit_time_[idx] = 0.0f;
+  last_miss_time_[idx] = -1e6f;
+}
+
+void RogTerrainPerceptionNode::clearSelfCylinder(double rx, double ry,
+                                                 double rz) {
+  const int r_cells =
+      static_cast<int>(std::ceil(self_filter_radius_ * inv_resolution_));
+  const int cx = static_cast<int>(std::floor(rx * inv_resolution_));
+  const int cy = static_cast<int>(std::floor(ry * inv_resolution_));
+  const int z_lo = std::max(
+      origin_gz_, static_cast<int>(std::floor((rz + 0.05) * inv_resolution_)));
+  const int z_hi = std::min(origin_gz_ + nz_ - 1,
+                            static_cast<int>(std::floor(
+                                (rz + self_filter_height_) * inv_resolution_)));
+  if (z_lo > z_hi) {
+    return;
+  }
+
+  const double r_sq = self_filter_radius_ * self_filter_radius_;
+  const int x_lo = std::max(origin_gx_, cx - r_cells);
+  const int x_hi = std::min(origin_gx_ + nx_ - 1, cx + r_cells);
+  const int y_lo = std::max(origin_gy_, cy - r_cells);
+  const int y_hi = std::min(origin_gy_ + ny_ - 1, cy + r_cells);
+
+  for (int gx = x_lo; gx <= x_hi; ++gx) {
+    const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
+    const double dx = wx - rx;
+    for (int gy = y_lo; gy <= y_hi; ++gy) {
+      const double wy = (static_cast<double>(gy) + 0.5) * resolution_;
+      const double dy = wy - ry;
+      if (dx * dx + dy * dy > r_sq) {
+        continue;
+      }
+      const size_t cidx = colIndex(gx, gy);
+      obs_confirm_cnt_[cidx] = 0;
+      obs_active_[cidx] = 0;
+      ov_confirm_cnt_[cidx] = 0;
+      ov_active_[cidx] = 0;
+      if (col_occ_count_[cidx] == 0) {
+        continue;
+      }
+      const size_t base_idx = cidx * static_cast<size_t>(nz_);
+      for (int gz = z_lo; gz <= z_hi; ++gz) {
+        const size_t vidx = base_idx + static_cast<size_t>(wrapCoord(gz, nz_));
+        if (log_odds_[vidx] >= l_occ_thresh_ && col_occ_count_[cidx] > 0) {
+          col_occ_count_[cidx]--;
+        }
+        if (log_odds_[vidx] > 0) {
+          log_odds_[vidx] = 0;
+          last_hit_time_[vidx] = 0.0f;
+        }
+      }
+    }
+  }
 }
 
 void RogTerrainPerceptionNode::slideWindow(int new_gx, int new_gy, int new_gz) {
@@ -164,6 +294,15 @@ void RogTerrainPerceptionNode::slideWindow(int new_gx, int new_gy, int new_gz) {
     std::fill(log_odds_.begin(), log_odds_.end(), 0);
     std::fill(last_hit_frame_.begin(), last_hit_frame_.end(), 0);
     std::fill(last_miss_frame_.begin(), last_miss_frame_.end(), 0);
+    std::fill(last_hit_time_.begin(), last_hit_time_.end(), 0.0f);
+    std::fill(last_miss_time_.begin(), last_miss_time_.end(), -1e6f);
+    std::fill(col_occ_count_.begin(), col_occ_count_.end(), 0);
+    std::fill(obs_confirm_cnt_.begin(), obs_confirm_cnt_.end(), 0);
+    std::fill(obs_active_.begin(), obs_active_.end(), 0);
+    std::fill(obs_sem_.begin(), obs_sem_.end(),
+              static_cast<uint8_t>(SemanticType::UNKNOWN));
+    std::fill(ov_confirm_cnt_.begin(), ov_confirm_cnt_.end(), 0);
+    std::fill(ov_active_.begin(), ov_active_.end(), 0);
     origin_gx_ = new_gx;
     origin_gy_ = new_gy;
     origin_gz_ = new_gz;
@@ -172,26 +311,50 @@ void RogTerrainPerceptionNode::slideWindow(int new_gx, int new_gy, int new_gz) {
 
   if (dx > 0) {
     for (int x = origin_gx_; x < origin_gx_ + dx; ++x)
-      for (int y = origin_gy_; y < origin_gy_ + ny_; ++y)
+      for (int y = origin_gy_; y < origin_gy_ + ny_; ++y) {
+        const size_t cidx = colIndex(x, y);
+        obs_confirm_cnt_[cidx] = 0;
+        obs_active_[cidx] = 0;
+        ov_confirm_cnt_[cidx] = 0;
+        ov_active_[cidx] = 0;
         for (int z = origin_gz_; z < origin_gz_ + nz_; ++z)
           clearVoxel(x, y, z);
+      }
   } else if (dx < 0) {
     for (int x = origin_gx_ + nx_ + dx; x < origin_gx_ + nx_; ++x)
-      for (int y = origin_gy_; y < origin_gy_ + ny_; ++y)
+      for (int y = origin_gy_; y < origin_gy_ + ny_; ++y) {
+        const size_t cidx = colIndex(x, y);
+        obs_confirm_cnt_[cidx] = 0;
+        obs_active_[cidx] = 0;
+        ov_confirm_cnt_[cidx] = 0;
+        ov_active_[cidx] = 0;
         for (int z = origin_gz_; z < origin_gz_ + nz_; ++z)
           clearVoxel(x, y, z);
+      }
   }
 
   if (dy > 0) {
     for (int x = new_gx; x < new_gx + nx_; ++x)
-      for (int y = origin_gy_; y < origin_gy_ + dy; ++y)
+      for (int y = origin_gy_; y < origin_gy_ + dy; ++y) {
+        const size_t cidx = colIndex(x, y);
+        obs_confirm_cnt_[cidx] = 0;
+        obs_active_[cidx] = 0;
+        ov_confirm_cnt_[cidx] = 0;
+        ov_active_[cidx] = 0;
         for (int z = origin_gz_; z < origin_gz_ + nz_; ++z)
           clearVoxel(x, y, z);
+      }
   } else if (dy < 0) {
     for (int x = new_gx; x < new_gx + nx_; ++x)
-      for (int y = origin_gy_ + ny_ + dy; y < origin_gy_ + ny_; ++y)
+      for (int y = origin_gy_ + ny_ + dy; y < origin_gy_ + ny_; ++y) {
+        const size_t cidx = colIndex(x, y);
+        obs_confirm_cnt_[cidx] = 0;
+        obs_active_[cidx] = 0;
+        ov_confirm_cnt_[cidx] = 0;
+        ov_active_[cidx] = 0;
         for (int z = origin_gz_; z < origin_gz_ + nz_; ++z)
           clearVoxel(x, y, z);
+      }
   }
 
   if (dz > 0) {
@@ -211,12 +374,304 @@ void RogTerrainPerceptionNode::slideWindow(int new_gx, int new_gy, int new_gz) {
   origin_gz_ = new_gz;
 }
 
+void RogTerrainPerceptionNode::castRayDDA(double sx, double sy, double sz,
+                                          double ex, double ey, double ez,
+                                          int egx, int egy, int egz,
+                                          bool has_endpoint_hit,
+                                          float cur_time_rel) {
+  const double dx = ex - sx;
+  const double dy = ey - sy;
+  const double dz = ez - sz;
+  const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (dist < 0.25) {
+    return;
+  }
+
+  double t_min = 0.25 / dist;
+  double t_max =
+      has_endpoint_hit ? std::max(0.0, (dist - resolution_ * 1.2) / dist) : 1.0;
+  if (t_min >= t_max) {
+    return;
+  }
+
+  const double min_x = static_cast<double>(origin_gx_) * resolution_;
+  const double max_x =
+      static_cast<double>(origin_gx_ + nx_) * resolution_ - 1e-6;
+  const double min_y = static_cast<double>(origin_gy_) * resolution_;
+  const double max_y =
+      static_cast<double>(origin_gy_ + ny_) * resolution_ - 1e-6;
+  const double min_z = static_cast<double>(origin_gz_) * resolution_;
+  const double max_z =
+      static_cast<double>(origin_gz_ + nz_) * resolution_ - 1e-6;
+
+  auto clipAxis = [&](double s, double d, double lo, double hi) -> bool {
+    if (std::abs(d) < 1e-9) {
+      return (s >= lo && s <= hi);
+    }
+    const double inv_d = 1.0 / d;
+    double t0 = (lo - s) * inv_d;
+    double t1 = (hi - s) * inv_d;
+    if (t0 > t1) {
+      std::swap(t0, t1);
+    }
+    if (t0 > t_min) {
+      t_min = t0;
+    }
+    if (t1 < t_max) {
+      t_max = t1;
+    }
+    return t_min < t_max;
+  };
+
+  if (!clipAxis(sx, dx, min_x, max_x) || !clipAxis(sy, dy, min_y, max_y) ||
+      !clipAxis(sz, dz, min_z, max_z)) {
+    return;
+  }
+
+  const double p0x = sx + dx * t_min;
+  const double p0y = sy + dy * t_min;
+  const double p0z = sz + dz * t_min;
+  const double p1x = sx + dx * t_max;
+  const double p1y = sy + dy * t_max;
+  const double p1z = sz + dz * t_max;
+
+  int gx = std::clamp(static_cast<int>(std::floor(p0x * inv_resolution_)),
+                      origin_gx_, origin_gx_ + nx_ - 1);
+  int gy = std::clamp(static_cast<int>(std::floor(p0y * inv_resolution_)),
+                      origin_gy_, origin_gy_ + ny_ - 1);
+  int gz = std::clamp(static_cast<int>(std::floor(p0z * inv_resolution_)),
+                      origin_gz_, origin_gz_ + nz_ - 1);
+
+  const int gx_end =
+      std::clamp(static_cast<int>(std::floor(p1x * inv_resolution_)),
+                 origin_gx_, origin_gx_ + nx_ - 1);
+  const int gy_end =
+      std::clamp(static_cast<int>(std::floor(p1y * inv_resolution_)),
+                 origin_gy_, origin_gy_ + ny_ - 1);
+  const int gz_end =
+      std::clamp(static_cast<int>(std::floor(p1z * inv_resolution_)),
+                 origin_gz_, origin_gz_ + nz_ - 1);
+
+  if (!has_endpoint_hit) {
+    const size_t end_vidx =
+        colIndex(gx_end, gy_end) * static_cast<size_t>(nz_) +
+        static_cast<size_t>(wrapCoord(gz_end, nz_));
+    if (last_miss_frame_[end_vidx] == frame_id_ ||
+        last_hit_frame_[end_vidx] == frame_id_) {
+      return;
+    }
+  }
+
+  const int step_x = (dx > 1e-9) ? 1 : (dx < -1e-9 ? -1 : 0);
+  const int step_y = (dy > 1e-9) ? 1 : (dy < -1e-9 ? -1 : 0);
+  const int step_z = (dz > 1e-9) ? 1 : (dz < -1e-9 ? -1 : 0);
+
+  const double t_delta_x = (step_x != 0) ? (resolution_ / std::abs(dx)) : 1e30;
+  const double t_delta_y = (step_y != 0) ? (resolution_ / std::abs(dy)) : 1e30;
+  const double t_delta_z = (step_z != 0) ? (resolution_ / std::abs(dz)) : 1e30;
+
+  double t_max_x =
+      (step_x != 0) ? (((step_x > 0 ? (gx + 1) : gx) * resolution_ - sx) / dx)
+                    : 1e30;
+  double t_max_y =
+      (step_y != 0) ? (((step_y > 0 ? (gy + 1) : gy) * resolution_ - sy) / dy)
+                    : 1e30;
+  double t_max_z =
+      (step_z != 0) ? (((step_z > 0 ? (gz + 1) : gz) * resolution_ - sz) / dz)
+                    : 1e30;
+
+  int wx = wrapCoord(gx, nx_);
+  int wy = wrapCoord(gy, ny_);
+  int wz = wrapCoord(gz, nz_);
+
+  const int max_steps = nx_ + ny_ + nz_;
+  const size_t ny_sz = static_cast<size_t>(ny_);
+  const size_t nz_sz = static_cast<size_t>(nz_);
+  const bool downward_ray = (has_endpoint_hit && dz < -1e-4);
+  const double ground_guard_z = ez + 0.08;
+
+  for (int step = 0; step < max_steps; ++step) {
+    if (has_endpoint_hit && gx == egx && gy == egy && gz == egz) {
+      break;
+    }
+
+    // Protect observed ground voxels from grazing downward rays
+    const double voxel_z = (static_cast<double>(gz) + 0.5) * resolution_;
+    const bool skip_grazing_ground = (downward_ray && voxel_z < ground_guard_z);
+
+    if (!skip_grazing_ground) {
+      const size_t cidx =
+          static_cast<size_t>(wx) * ny_sz + static_cast<size_t>(wy);
+      const size_t vidx = cidx * nz_sz + static_cast<size_t>(wz);
+      if (last_hit_frame_[vidx] != frame_id_ &&
+          last_miss_frame_[vidx] != frame_id_) {
+        last_miss_frame_[vidx] = frame_id_;
+        last_miss_time_[vidx] = cur_time_rel;
+        const int16_t prev = log_odds_[vidx];
+        if (prev > l_min_) {
+          const int16_t next = static_cast<int16_t>(
+              std::max<int>(l_min_, static_cast<int>(prev) - l_miss_));
+          log_odds_[vidx] = next;
+          if (prev >= l_occ_thresh_ && next < l_occ_thresh_ &&
+              col_occ_count_[cidx] > 0) {
+            col_occ_count_[cidx]--;
+          }
+        }
+      }
+    }
+
+    if (gx == gx_end && gy == gy_end && gz == gz_end) {
+      break;
+    }
+
+    if (t_max_x <= t_max_y && t_max_x <= t_max_z) {
+      gx += step_x;
+      if (gx < origin_gx_ || gx >= origin_gx_ + nx_) {
+        break;
+      }
+      wx += step_x;
+      if (wx >= nx_) {
+        wx = 0;
+      } else if (wx < 0) {
+        wx = nx_ - 1;
+      }
+      t_max_x += t_delta_x;
+    } else if (t_max_y <= t_max_z) {
+      gy += step_y;
+      if (gy < origin_gy_ || gy >= origin_gy_ + ny_) {
+        break;
+      }
+      wy += step_y;
+      if (wy >= ny_) {
+        wy = 0;
+      } else if (wy < 0) {
+        wy = ny_ - 1;
+      }
+      t_max_y += t_delta_y;
+    } else {
+      gz += step_z;
+      if (gz < origin_gz_ || gz >= origin_gz_ + nz_) {
+        break;
+      }
+      wz += step_z;
+      if (wz >= nz_) {
+        wz = 0;
+      } else if (wz < 0) {
+        wz = nz_ - 1;
+      }
+      t_max_z += t_delta_z;
+    }
+  }
+}
+
+void RogTerrainPerceptionNode::clearDynamicObstaclesAngular(
+    double sx, double sy, double sz, double r_z, float cur_time_rel) {
+  const double max_r_sq = angular_clear_range_ * angular_clear_range_;
+  const float margin = static_cast<float>(angular_clear_margin_);
+  const float min_age = static_cast<float>(angular_clear_min_age_);
+  const size_t ny_sz = static_cast<size_t>(ny_);
+  const size_t nz_sz = static_cast<size_t>(nz_);
+
+  for (int i = 0; i < nz_; ++i) {
+    const int gz = origin_gz_ + i;
+    wz_lut_[static_cast<size_t>(i)] = wrapCoord(gz, nz_);
+    z_world_lut_[static_cast<size_t>(i)] =
+        (static_cast<double>(gz) + 0.5) * resolution_;
+  }
+
+  for (int ix = 0; ix < nx_; ++ix) {
+    const int gx = origin_gx_ + ix;
+    const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
+    const double dx = wx - sx;
+    if (dx * dx >= max_r_sq) {
+      continue;
+    }
+    const int wx_idx = wrapCoord(gx, nx_);
+
+    for (int iy = 0; iy < ny_; ++iy) {
+      const int gy = origin_gy_ + iy;
+      const double wy = (static_cast<double>(gy) + 0.5) * resolution_;
+      const double dy = wy - sy;
+      const double dxy_sq = dx * dx + dy * dy;
+      if (dxy_sq >= max_r_sq || dxy_sq < 0.09) {
+        continue;
+      }
+
+      const int wy_idx = wrapCoord(gy, ny_);
+      const size_t cidx =
+          static_cast<size_t>(wx_idx) * ny_sz + static_cast<size_t>(wy_idx);
+      if (col_occ_count_[cidx] == 0) {
+        continue;
+      }
+
+      const size_t base_idx = cidx * nz_sz;
+      double col_min_z = std::numeric_limits<double>::max();
+      for (int zi = 0; zi < nz_; ++zi) {
+        const size_t vidx =
+            base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+        if (log_odds_[vidx] >= l_occ_thresh_) {
+          col_min_z = z_world_lut_[static_cast<size_t>(zi)];
+          break;
+        }
+      }
+      if (col_min_z > 1e8) {
+        continue;
+      }
+      // Floor reference for this column: protect ground voxels, clear elevated
+      // body voxels even when a dynamic box's front face had no floor hit.
+      const double z_floor_est = (col_min_z > r_z + 0.15) ? r_z : col_min_z;
+      const double clear_min_z = z_floor_est + min_clearance_;
+
+      for (int zi = 0; zi < nz_; ++zi) {
+        const double wz = z_world_lut_[static_cast<size_t>(zi)];
+        if (wz <= clear_min_z) {
+          continue;
+        }
+        const size_t vidx =
+            base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+        if (log_odds_[vidx] < l_occ_thresh_) {
+          continue;
+        }
+        if (last_hit_frame_[vidx] == frame_id_) {
+          continue;
+        }
+        const float age = cur_time_rel - last_hit_time_[vidx];
+        if (age < min_age) {
+          continue;
+        }
+
+        const double dz = wz - sz;
+        const double vrange = std::sqrt(dxy_sq + dz * dz);
+        int az_bin = 0, el_bin = 0;
+        if (!computeAngularBin(dx, dy, dz, vrange, kAzBins, kElBins, kElMinDeg,
+                               kElStepDeg, az_bin, el_bin)) {
+          continue;
+        }
+        const float bin_r =
+            bin_max_range_[static_cast<size_t>(el_bin * kAzBins + az_bin)];
+        if (bin_r > static_cast<float>(vrange) + margin) {
+          last_miss_time_[vidx] = cur_time_rel;
+          const int16_t prev = log_odds_[vidx];
+          const int16_t next = static_cast<int16_t>(
+              std::max<int>(l_min_, static_cast<int>(prev) - l_miss_));
+          log_odds_[vidx] = next;
+          if (prev >= l_occ_thresh_ && next < l_occ_thresh_ &&
+              col_occ_count_[cidx] > 0) {
+            col_occ_count_[cidx]--;
+          }
+        }
+      }
+    }
+  }
+}
+
 void RogTerrainPerceptionNode::cloudCallback(
     const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
   if (!msg || msg->data.empty() || msg->point_step == 0) {
     return;
   }
 
+  // Strict TF lookup: do NOT fall back to TimePointZero or (0,0,0)
   tf2::Transform cloud_to_odom;
   cloud_to_odom.setIdentity();
   if (msg->header.frame_id != odom_frame_) {
@@ -225,18 +680,31 @@ void RogTerrainPerceptionNode::cloudCallback(
           odom_frame_, msg->header.frame_id, msg->header.stamp,
           tf2::durationFromSec(tf_timeout_));
       tf2::fromMsg(tf_msg.transform, cloud_to_odom);
-    } catch (const tf2::TransformException &) {
-      try {
-        auto tf_msg = tf_buffer_->lookupTransform(
-            odom_frame_, msg->header.frame_id, tf2::TimePointZero);
-        tf2::fromMsg(tf_msg.transform, cloud_to_odom);
-      } catch (const tf2::TransformException &) {
-        return;
-      }
+    } catch (const tf2::TransformException &ex) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                           "Dropping cloud: failed TF %s -> %s: %s",
+                           odom_frame_.c_str(), msg->header.frame_id.c_str(),
+                           ex.what());
+      return;
     }
   }
 
-  double sx = 0.0, sy = 0.0, sz = 0.21;
+  double r_x = 0.0, r_y = 0.0, r_z = 0.0;
+  try {
+    auto tf_rob = tf_buffer_->lookupTransform(
+        odom_frame_, robot_frame_, msg->header.stamp,
+        tf2::durationFromSec(tf_timeout_));
+    r_x = tf_rob.transform.translation.x;
+    r_y = tf_rob.transform.translation.y;
+    r_z = tf_rob.transform.translation.z;
+  } catch (const tf2::TransformException &ex) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                         "Dropping cloud: failed TF %s -> %s: %s",
+                         odom_frame_.c_str(), robot_frame_.c_str(), ex.what());
+    return;
+  }
+
+  double sx = r_x, sy = r_y, sz = r_z + 0.21;
   bool have_sensor_origin = false;
   try {
     auto tf_sens = tf_buffer_->lookupTransform(
@@ -247,423 +715,1455 @@ void RogTerrainPerceptionNode::cloudCallback(
     sz = tf_sens.transform.translation.z;
     have_sensor_origin = true;
   } catch (const tf2::TransformException &) {
-    try {
-      auto tf_sens = tf_buffer_->lookupTransform(odom_frame_, sensor_frame_,
-                                                 tf2::TimePointZero);
-      sx = tf_sens.transform.translation.x;
-      sy = tf_sens.transform.translation.y;
-      sz = tf_sens.transform.translation.z;
-      have_sensor_origin = true;
-    } catch (const tf2::TransformException &) {
-    }
+    have_sensor_origin = false;
   }
 
-  double r_x = sx, r_y = sy, r_z = sz - 0.21;
-  try {
-    auto tf_rob = tf_buffer_->lookupTransform(odom_frame_, robot_frame_,
-                                              tf2::TimePointZero);
-    r_x = tf_rob.transform.translation.x;
-    r_y = tf_rob.transform.translation.y;
-    r_z = tf_rob.transform.translation.z;
-  } catch (const tf2::TransformException &) {
-  }
+  const rclcpp::Time cloud_stamp(msg->header.stamp);
+  const double stamp_sec = (cloud_stamp.nanoseconds() > 0)
+                               ? cloud_stamp.seconds()
+                               : this->get_clock()->now().seconds();
+  const rclcpp::Time effective_stamp =
+      (cloud_stamp.nanoseconds() > 0) ? cloud_stamp : this->get_clock()->now();
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  bool should_publish = false;
+  float cur_time_rel = 0.0f;
 
-  const int new_ox = static_cast<int>(std::floor(r_x / resolution_)) - half_nx_;
-  const int new_oy = static_cast<int>(std::floor(r_y / resolution_)) - half_ny_;
-  const int new_oz = static_cast<int>(std::floor((r_z - 0.45) / resolution_));
-  slideWindow(new_ox, new_oy, new_oz);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
 
-  frame_id_++;
-  if (frame_id_ == 0) {
-    std::fill(last_hit_frame_.begin(), last_hit_frame_.end(), 0);
-    std::fill(last_miss_frame_.begin(), last_miss_frame_.end(), 0);
-    frame_id_ = 1;
-  }
-
-  const double ray_step = resolution_ * 0.9;
-  const double max_range_sq = max_data_range_ * max_data_range_;
-
-  sensor_msgs::PointCloud2ConstIterator<float> iter_x(*msg, "x");
-  sensor_msgs::PointCloud2ConstIterator<float> iter_y(*msg, "y");
-  sensor_msgs::PointCloud2ConstIterator<float> iter_z(*msg, "z");
-
-  for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
-    if (!std::isfinite(*iter_x) || !std::isfinite(*iter_y) ||
-        !std::isfinite(*iter_z)) {
-      continue;
+    if (!time_origin_set_) {
+      time_origin_sec_ = stamp_sec;
+      time_origin_set_ = true;
     }
-    tf2::Vector3 p = cloud_to_odom(tf2::Vector3(*iter_x, *iter_y, *iter_z));
-    const double dx = p.x() - sx;
-    const double dy = p.y() - sy;
-    const double dz = p.z() - sz;
-    const double dist_sq = dx * dx + dy * dy + dz * dz;
-    if (dist_sq < 0.04 || dist_sq > max_range_sq) {
-      continue;
+    cur_time_rel = static_cast<float>(stamp_sec - time_origin_sec_);
+
+    const int new_ox =
+        static_cast<int>(std::floor(r_x * inv_resolution_)) - half_nx_;
+    const int new_oy =
+        static_cast<int>(std::floor(r_y * inv_resolution_)) - half_ny_;
+    const int new_oz =
+        static_cast<int>(std::floor((r_z - z_lower_margin_) * inv_resolution_));
+    slideWindow(new_ox, new_oy, new_oz);
+
+    // Actively clear any residual chassis/gimbal voxels inside robot cylinder
+    clearSelfCylinder(r_x, r_y, r_z);
+
+    frame_id_++;
+    if (frame_id_ == 0) {
+      std::fill(last_hit_frame_.begin(), last_hit_frame_.end(), 0);
+      std::fill(last_miss_frame_.begin(), last_miss_frame_.end(), 0);
+      frame_id_ = 1;
     }
 
-    const int egx = static_cast<int>(std::floor(p.x() / resolution_));
-    const int egy = static_cast<int>(std::floor(p.y() / resolution_));
-    const int egz = static_cast<int>(std::floor(p.z() / resolution_));
-
-    if (egx >= origin_gx_ && egx < origin_gx_ + nx_ && egy >= origin_gy_ &&
-        egy < origin_gy_ + ny_ && egz >= origin_gz_ && egz < origin_gz_ + nz_) {
-      const size_t eidx = ringIndex(egx, egy, egz);
-      if (last_hit_frame_[eidx] != frame_id_) {
-        last_hit_frame_[eidx] = frame_id_;
-        log_odds_[eidx] = static_cast<int16_t>(
-            std::min<int>(l_max_, static_cast<int>(log_odds_[eidx]) + l_hit_));
-      }
+    if (enable_angular_clearing_ && have_sensor_origin) {
+      std::fill(bin_max_range_.begin(), bin_max_range_.end(), 0.0f);
     }
 
-    if (enable_raycasting_ && have_sensor_origin) {
-      const double dist = std::sqrt(dist_sq);
-      const double inv_d = 1.0 / dist;
-      const double ux = dx * inv_d;
-      const double uy = dy * inv_d;
-      const double uz = dz * inv_d;
-      const double max_d = dist - resolution_ * 1.2;
-      for (double d = 0.25; d < max_d; d += ray_step) {
-        const int rx =
-            static_cast<int>(std::floor((sx + ux * d) / resolution_));
-        const int ry =
-            static_cast<int>(std::floor((sy + uy * d) / resolution_));
-        const int rz =
-            static_cast<int>(std::floor((sz + uz * d) / resolution_));
-        if (rx < origin_gx_ || rx >= origin_gx_ + nx_ || ry < origin_gy_ ||
-            ry >= origin_gy_ + ny_ || rz < origin_gz_ ||
-            rz >= origin_gz_ + nz_) {
-          continue;
-        }
-        if (rx == egx && ry == egy && rz == egz) {
-          continue;
-        }
-        const size_t ridx = ringIndex(rx, ry, rz);
-        if (last_hit_frame_[ridx] != frame_id_ &&
-            last_miss_frame_[ridx] != frame_id_) {
-          last_miss_frame_[ridx] = frame_id_;
-          if (log_odds_[ridx] > l_min_) {
-            log_odds_[ridx] = static_cast<int16_t>(std::max<int>(
-                l_min_, static_cast<int>(log_odds_[ridx]) - l_miss_));
-          }
-        }
-      }
-    }
-  }
+    const double max_range_sq = max_data_range_ * max_data_range_;
+    const double self_radius_sq = self_filter_radius_ * self_filter_radius_;
+    const bool need_transform = (msg->header.frame_id != odom_frame_);
 
-  has_new_cloud_ = true;
-}
+    sensor_msgs::PointCloud2ConstIterator<float> iter_x(*msg, "x");
+    sensor_msgs::PointCloud2ConstIterator<float> iter_y(*msg, "y");
+    sensor_msgs::PointCloud2ConstIterator<float> iter_z(*msg, "z");
 
-void RogTerrainPerceptionNode::processAndPublish() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!window_initialized_ || !has_new_cloud_) {
-    return;
-  }
-  has_new_cloud_ = false;
-
-  constexpr int kMacroSpan = 5; // 5 * 0.05m = 0.25m
-  struct MacroAccum {
-    double min_z{std::numeric_limits<double>::max()};
-    std::vector<Eigen::Vector3d> pts;
-  };
-  std::unordered_map<int64_t, MacroAccum> macro_map;
-  macro_map.reserve(
-      static_cast<size_t>((nx_ / kMacroSpan + 2) * (ny_ / kMacroSpan + 2)));
-
-  for (int gx = origin_gx_; gx < origin_gx_ + nx_; ++gx) {
-    const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
-    const int mx =
-        static_cast<int>(std::floor(static_cast<double>(gx) / kMacroSpan));
-    for (int gy = origin_gy_; gy < origin_gy_ + ny_; ++gy) {
-      const double wy = (static_cast<double>(gy) + 0.5) * resolution_;
-      const int my =
-          static_cast<int>(std::floor(static_cast<double>(gy) / kMacroSpan));
-      double min_occ_z = std::numeric_limits<double>::max();
-      for (int gz = origin_gz_; gz < origin_gz_ + nz_; ++gz) {
-        if (log_odds_[ringIndex(gx, gy, gz)] >= l_occ_thresh_) {
-          min_occ_z = (static_cast<double>(gz) + 0.5) * resolution_;
-          break;
-        }
-      }
-      if (min_occ_z < std::numeric_limits<double>::max()) {
-        auto &ma = macro_map[packMacro(mx, my)];
-        ma.min_z = std::min(ma.min_z, min_occ_z);
-        ma.pts.emplace_back(wx, wy, min_occ_z);
-      }
-    }
-  }
-
-  struct PlaneFit {
-    bool valid{false};
-    Eigen::Vector3d c{Eigen::Vector3d::Zero()};
-    Eigen::Vector3d n{Eigen::Vector3d::UnitZ()};
-    double slope_deg{0.0};
-  };
-  std::unordered_map<int64_t, PlaneFit> plane_map;
-  plane_map.reserve(macro_map.size());
-
-  for (const auto &kv : macro_map) {
-    const int mx = static_cast<int>(kv.first >> 32);
-    const int my =
-        static_cast<int>(static_cast<int32_t>(kv.first & 0xffffffffLL));
-    std::vector<Eigen::Vector3d> pts;
-    pts.reserve(64);
-    for (int dx = -1; dx <= 1; ++dx) {
-      for (int dy = -1; dy <= 1; ++dy) {
-        auto it = macro_map.find(packMacro(mx + dx, my + dy));
-        if (it != macro_map.end()) {
-          for (const auto &p : it->second.pts) {
-            if (p.z() <= it->second.min_z + 0.16) {
-              pts.push_back(p);
-            }
-          }
-        }
-      }
-    }
-    PlaneFit pf;
-    if (pts.size() >= 6) {
-      Eigen::Vector3d mean = Eigen::Vector3d::Zero();
-      for (const auto &p : pts)
-        mean += p;
-      mean /= static_cast<double>(pts.size());
-      Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
-      for (const auto &p : pts) {
-        Eigen::Vector3d d = p - mean;
-        cov.noalias() += d * d.transpose();
-      }
-      cov /= static_cast<double>(pts.size());
-      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
-      if (es.info() == Eigen::Success) {
-        Eigen::Vector3d n = es.eigenvectors().col(0);
-        if (n.z() < 0.0)
-          n = -n;
-        if (n.norm() > 1e-6) {
-          pf.valid = true;
-          pf.c = mean;
-          pf.n = n.normalized();
-          pf.slope_deg =
-              std::acos(std::clamp(pf.n.z(), -1.0, 1.0)) * 180.0 / M_PI;
-        }
-      }
-    } else if (!pts.empty()) {
-      Eigen::Vector3d mean = Eigen::Vector3d::Zero();
-      for (const auto &p : pts)
-        mean += p;
-      pf.valid = true;
-      pf.c = mean / static_cast<double>(pts.size());
-      pf.n = Eigen::Vector3d::UnitZ();
-      pf.slope_deg = 0.0;
-    }
-    plane_map.emplace(kv.first, pf);
-  }
-
-  std::vector<Eigen::Vector3d> ground_pts_odom;
-  std::vector<Eigen::Vector3d> obs_pts_odom;
-  std::vector<Eigen::Vector3d> overhead_pts_odom;
-  std::vector<std::array<float, 4>> debug_pts;
-  ground_pts_odom.reserve(4096);
-  obs_pts_odom.reserve(2048);
-  overhead_pts_odom.reserve(512);
-  debug_pts.reserve(4096);
-
-  for (int gx = origin_gx_; gx < origin_gx_ + nx_; ++gx) {
-    const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
-    const int mx =
-        static_cast<int>(std::floor(static_cast<double>(gx) / kMacroSpan));
-    for (int gy = origin_gy_; gy < origin_gy_ + ny_; ++gy) {
-      const double wy = (static_cast<double>(gy) + 0.5) * resolution_;
-      const int my =
-          static_cast<int>(std::floor(static_cast<double>(gy) / kMacroSpan));
-
-      PlaneFit pf;
-      auto pit = plane_map.find(packMacro(mx, my));
-      if (pit != plane_map.end() && pit->second.valid) {
-        pf = pit->second;
-      } else {
-        int best_d2 = 999;
-        for (int dx = -2; dx <= 2; ++dx) {
-          for (int dy = -2; dy <= 2; ++dy) {
-            auto nit = plane_map.find(packMacro(mx + dx, my + dy));
-            if (nit != plane_map.end() && nit->second.valid) {
-              const int d2 = dx * dx + dy * dy;
-              if (d2 < best_d2) {
-                best_d2 = d2;
-                pf = nit->second;
-              }
-            }
-          }
-        }
-      }
-      if (!pf.valid) {
+    for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
+      const float fx = *iter_x;
+      const float fy = *iter_y;
+      const float fz = *iter_z;
+      if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) {
         continue;
       }
 
-      bool has_surface = false;
-      bool has_body_obs = false;
-      bool has_overhead = false;
-      double lowest_surf_z = pf.c.z();
-      Eigen::Vector3d first_body_pt = pf.c;
-      Eigen::Vector3d first_overhead_pt = pf.c;
-
-      for (int gz = origin_gz_; gz < origin_gz_ + nz_; ++gz) {
-        if (log_odds_[ringIndex(gx, gy, gz)] < l_occ_thresh_) {
-          continue;
-        }
-        const double wz = (static_cast<double>(gz) + 0.5) * resolution_;
-        const Eigen::Vector3d p(wx, wy, wz);
-        const double h_perp = pf.n.dot(p - pf.c);
-
-        if (h_perp >= -0.08 && h_perp < min_clearance_) {
-          if (!has_surface)
-            lowest_surf_z = wz;
-          has_surface = true;
-        } else if (h_perp >= min_clearance_ && h_perp < robot_height_) {
-          if (!has_body_obs)
-            first_body_pt = p;
-          has_body_obs = true;
-        } else if (h_perp >= robot_height_ && h_perp <= overhead_max_height_) {
-          if (!has_overhead)
-            first_overhead_pt = p;
-          has_overhead = true;
-        }
+      double px = static_cast<double>(fx);
+      double py = static_cast<double>(fy);
+      double pz = static_cast<double>(fz);
+      if (need_transform) {
+        const tf2::Vector3 p = cloud_to_odom(tf2::Vector3(px, py, pz));
+        px = p.x();
+        py = p.y();
+        pz = p.z();
       }
 
-      bool is_dropoff = false;
-      if (has_surface && !has_body_obs && pf.slope_deg <= max_slope_deg_) {
-        for (int dx = -1; dx <= 1 && !is_dropoff; ++dx) {
-          for (int dy = -1; dy <= 1 && !is_dropoff; ++dy) {
-            if (dx == 0 && dy == 0)
-              continue;
-            auto nit = plane_map.find(packMacro(mx + dx, my + dy));
-            if (nit != plane_map.end() && nit->second.valid &&
-                nit->second.slope_deg <= max_slope_deg_) {
-              const Eigen::Vector3d diff = pf.c - nit->second.c;
-              const double abs_dn = std::abs(pf.n.dot(diff));
-              const double dist_xy = std::hypot(diff.x(), diff.y());
-              if (abs_dn > max_drop_height_ && dist_xy > 1e-3 &&
-                  (std::abs(diff.z()) / dist_xy) > drop_slope_tan_) {
-                is_dropoff = true;
-              }
-            }
+      // Self-robot cylinder filter
+      const double rdx = px - r_x;
+      const double rdy = py - r_y;
+      const double rdz = pz - r_z;
+      if (rdx * rdx + rdy * rdy < self_radius_sq && rdz >= -0.25 &&
+          rdz <= self_filter_height_) {
+        continue;
+      }
+
+      const double dx = px - sx;
+      const double dy = py - sy;
+      const double dz = pz - sz;
+      const double dist_sq = dx * dx + dy * dy + dz * dz;
+      if (dist_sq < 0.04) {
+        continue;
+      }
+
+      const double dist = std::sqrt(dist_sq);
+      if (enable_angular_clearing_ && have_sensor_origin) {
+        int az_bin = 0, el_bin = 0;
+        if (computeAngularBin(dx, dy, dz, dist, kAzBins, kElBins, kElMinDeg,
+                              kElStepDeg, az_bin, el_bin)) {
+          float &bin_r =
+              bin_max_range_[static_cast<size_t>(el_bin * kAzBins + az_bin)];
+          const float clamped_r =
+              static_cast<float>(std::min(dist, max_data_range_));
+          if (clamped_r > bin_r) {
+            bin_r = clamped_r;
           }
         }
       }
 
-      SemanticType sem = SemanticType::UNKNOWN;
-      if (pf.slope_deg > max_slope_deg_ && has_surface) {
-        sem = SemanticType::STEEP_SLOPE;
-        obs_pts_odom.emplace_back(wx, wy, lowest_surf_z + 0.12);
-      } else if (has_body_obs) {
-        sem = SemanticType::BODY_OBSTACLE;
-        obs_pts_odom.push_back(first_body_pt);
-      } else if (is_dropoff) {
-        sem = SemanticType::DROP_OFF;
-        obs_pts_odom.emplace_back(wx, wy, lowest_surf_z + 0.12);
-      } else if (has_overhead) {
-        sem = SemanticType::TUNNEL_OVERHEAD;
-        overhead_pts_odom.push_back(first_overhead_pt);
-        if (has_surface) {
-          ground_pts_odom.emplace_back(wx, wy, lowest_surf_z);
-        }
-      } else if (has_surface) {
-        sem = SemanticType::SURFACE;
-        ground_pts_odom.emplace_back(wx, wy, lowest_surf_z);
+      bool mark_hit = true;
+      double ex = px, ey = py, ez = pz;
+      if (dist_sq > max_range_sq) {
+        mark_hit = false;
+        const double scale = max_data_range_ / dist;
+        ex = sx + dx * scale;
+        ey = sy + dy * scale;
+        ez = sz + dz * scale;
       }
 
-      if (sem != SemanticType::UNKNOWN) {
-        uint8_t r = 0, g = 0, b = 0;
-        switch (sem) {
-        case SemanticType::SURFACE:
-          r = 40;
-          g = 220;
-          b = 40;
-          break;
-        case SemanticType::BODY_OBSTACLE:
-          r = 240;
-          g = 40;
-          b = 40;
-          break;
-        case SemanticType::STEEP_SLOPE:
-          r = 255;
-          g = 90;
-          b = 0;
-          break;
-        case SemanticType::TUNNEL_OVERHEAD:
-          r = 40;
-          g = 140;
-          b = 255;
-          break;
-        case SemanticType::DROP_OFF:
-          r = 255;
-          g = 220;
-          b = 0;
-          break;
-        default:
-          break;
+      const int egx = static_cast<int>(std::floor(ex * inv_resolution_));
+      const int egy = static_cast<int>(std::floor(ey * inv_resolution_));
+      const int egz = static_cast<int>(std::floor(ez * inv_resolution_));
+
+      bool has_in_grid_hit = false;
+      bool already_cast_to_endpoint = false;
+      if (mark_hit && egx >= origin_gx_ && egx < origin_gx_ + nx_ &&
+          egy >= origin_gy_ && egy < origin_gy_ + ny_ && egz >= origin_gz_ &&
+          egz < origin_gz_ + nz_) {
+        has_in_grid_hit = true;
+        const size_t cidx = colIndex(egx, egy);
+        const size_t eidx = cidx * static_cast<size_t>(nz_) +
+                            static_cast<size_t>(wrapCoord(egz, nz_));
+        if (last_hit_frame_[eidx] == frame_id_) {
+          already_cast_to_endpoint = true;
+        } else {
+          last_hit_frame_[eidx] = frame_id_;
+          last_hit_time_[eidx] = cur_time_rel;
+          const int16_t prev = log_odds_[eidx];
+          const int16_t next = static_cast<int16_t>(
+              std::min<int>(l_max_, static_cast<int>(prev) + l_hit_));
+          log_odds_[eidx] = next;
+          if (prev < l_occ_thresh_ && next >= l_occ_thresh_) {
+            col_occ_count_[cidx]++;
+          }
         }
-        const uint32_t rgb_u32 = (static_cast<uint32_t>(r) << 16) |
-                                 (static_cast<uint32_t>(g) << 8) |
-                                 static_cast<uint32_t>(b);
-        float rgb_f;
-        std::memcpy(&rgb_f, &rgb_u32, sizeof(float));
-        const float z_vis =
-            (sem == SemanticType::TUNNEL_OVERHEAD)
-                ? static_cast<float>(lowest_surf_z + robot_height_ + 0.05)
-                : static_cast<float>(lowest_surf_z);
-        debug_pts.push_back(
-            {static_cast<float>(wx), static_cast<float>(wy), z_vis, rgb_f});
       }
+
+      if (enable_raycasting_ && have_sensor_origin &&
+          !already_cast_to_endpoint) {
+        castRayDDA(sx, sy, sz, ex, ey, ez, egx, egy, egz, has_in_grid_hit,
+                   cur_time_rel);
+      }
+    }
+
+    if (enable_angular_clearing_ && have_sensor_origin) {
+      clearDynamicObstaclesAngular(sx, sy, sz, r_z, cur_time_rel);
+    }
+
+    // Event-driven throttle using ROS scan stamp
+    const double min_pub_dt = 1.0 / std::max(1.0, publish_rate_);
+    if (!has_published_ ||
+        (stamp_sec - last_publish_sec_) >= min_pub_dt - 1e-3 ||
+        stamp_sec < last_publish_sec_) {
+      has_published_ = true;
+      last_publish_sec_ = stamp_sec;
+      should_publish = true;
     }
   }
 
-  const rclcpp::Time stamp = this->get_clock()->now();
-
-  sensor_msgs::msg::PointCloud2 dbg_msg;
-  dbg_msg.header.frame_id = odom_frame_;
-  dbg_msg.header.stamp = stamp;
-  dbg_msg.height = 1;
-  dbg_msg.width = static_cast<uint32_t>(debug_pts.size());
-  dbg_msg.is_dense = true;
-  sensor_msgs::PointCloud2Modifier dbg_mod(dbg_msg);
-  dbg_mod.setPointCloud2Fields(4, "x", 1, sensor_msgs::msg::PointField::FLOAT32,
-                               "y", 1, sensor_msgs::msg::PointField::FLOAT32,
-                               "z", 1, sensor_msgs::msg::PointField::FLOAT32,
-                               "rgb", 1, sensor_msgs::msg::PointField::FLOAT32);
-  dbg_mod.resize(debug_pts.size());
-  sensor_msgs::PointCloud2Iterator<float> dx(dbg_msg, "x"), dy(dbg_msg, "y"),
-      dz(dbg_msg, "z"), drgb(dbg_msg, "rgb");
-  for (const auto &pt : debug_pts) {
-    *dx = pt[0];
-    *dy = pt[1];
-    *dz = pt[2];
-    *drgb = pt[3];
-    ++dx;
-    ++dy;
-    ++dz;
-    ++drgb;
+  if (should_publish) {
+    processAndPublish(effective_stamp, cur_time_rel, r_x, r_y, r_z);
   }
-  layer_type_pub_->publish(dbg_msg);
+}
 
-  tf2::Transform odom_to_robot;
-  odom_to_robot.setIdentity();
-  std::string out_frame = odom_frame_;
-  try {
-    auto tf_r = tf_buffer_->lookupTransform(robot_frame_, odom_frame_,
-                                            tf2::TimePointZero);
-    tf2::fromMsg(tf_r.transform, odom_to_robot);
-    out_frame = robot_frame_;
-  } catch (const tf2::TransformException &) {
-  }
+void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
+                                                 float cur_time_rel, double r_x,
+                                                 double r_y, double r_z) {
+  const bool pub_debug = (layer_type_pub_->get_subscription_count() > 0);
+  const bool pub_ground = (ground_pub_->get_subscription_count() > 0);
+  const bool pub_overhead = (overhead_pub_->get_subscription_count() > 0);
 
-  sensor_msgs::msg::PointCloud2 g_msg, o_msg, ov_msg;
-  fillXYZCloud(ground_pts_odom, odom_to_robot, out_frame, stamp, g_msg);
-  fillXYZCloud(obs_pts_odom, odom_to_robot, out_frame, stamp, o_msg);
-  fillXYZCloud(overhead_pts_odom, odom_to_robot, out_frame, stamp, ov_msg);
+  std::vector<int8_t> terrain_grid_out;
+  std::vector<Eigen::Vector3d> ground_pts_out;
+  std::vector<Eigen::Vector3d> obs_pts_out;
+  std::vector<Eigen::Vector3d> overhead_pts_out;
+  std::vector<std::array<float, 4>> debug_pts_out;
+  double grid_origin_x = 0.0;
+  double grid_origin_y = 0.0;
 
-  ground_pub_->publish(g_msg);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!window_initialized_) {
+      return;
+    }
+
+    grid_origin_x = static_cast<double>(origin_gx_) * resolution_;
+    grid_origin_y = static_cast<double>(origin_gy_) * resolution_;
+
+    const float g_keep_t =
+        static_cast<float>(std::max(0.0, ground_decay_keep_));
+    const float g_clear_t =
+        static_cast<float>(std::max(0.0, ground_decay_clear_));
+    const float b_keep_t = static_cast<float>(std::max(0.0, body_decay_keep_));
+    const float b_clear_t =
+        static_cast<float>(std::max(0.0, body_decay_clear_));
+
+    for (int i = 0; i < nz_; ++i) {
+      const int gz = origin_gz_ + i;
+      wz_lut_[static_cast<size_t>(i)] = wrapCoord(gz, nz_);
+      z_world_lut_[static_cast<size_t>(i)] =
+          (static_cast<double>(gz) + 0.5) * resolution_;
+    }
+
+    const size_t ny_sz = static_cast<size_t>(ny_);
+    const size_t nz_sz = static_cast<size_t>(nz_);
+    const size_t total_cols = static_cast<size_t>(nx_) * ny_sz;
+
+    for (size_t i = 0; i < total_cols; ++i) {
+      cols_[i].valid = false;
+      cols_[i].has_surface = false;
+      cols_[i].has_body_obs = false;
+      cols_[i].has_lower_body_obs = false;
+      cols_[i].has_upper_body_only = false;
+      cols_[i].has_overhead = false;
+      cols_[i].ground_backed_overhead = false;
+      cols_[i].col_last_hit_time = 0.0f;
+      cols_[i].occ_mask = 0;
+    }
+
+    // Stage 1: Split temporal decay (ground slow, elevated body faster) +
+    // build compact 64-bit vertical occupancy mask per column.
+    for (int ix = 0; ix < nx_; ++ix) {
+      const int gx = origin_gx_ + ix;
+      const int wx_idx = wrapCoord(gx, nx_);
+      const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+
+      for (int iy = 0; iy < ny_; ++iy) {
+        const int gy = origin_gy_ + iy;
+        const int wy_idx = wrapCoord(gy, ny_);
+        const size_t cidx =
+            static_cast<size_t>(wx_idx) * ny_sz + static_cast<size_t>(wy_idx);
+        if (col_occ_count_[cidx] == 0) {
+          continue;
+        }
+
+        const size_t base_idx = cidx * nz_sz;
+        int first_zi = -1;
+        double first_z = 0.0;
+        uint64_t mask = 0;
+        float max_hit_t = 0.0f;
+
+        for (int zi = 0; zi < nz_; ++zi) {
+          const size_t vidx =
+              base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+          if (log_odds_[vidx] < l_occ_thresh_) {
+            continue;
+          }
+
+          const double wz = z_world_lut_[static_cast<size_t>(zi)];
+          const bool is_ground_layer =
+              (first_zi < 0 && wz <= r_z + 0.45) ||
+              (first_zi >= 0 && wz <= first_z + min_clearance_);
+          const float keep_t = is_ground_layer ? g_keep_t : b_keep_t;
+          const float clear_t = is_ground_layer ? g_clear_t : b_clear_t;
+
+          if (clear_t > 0.0f) {
+            float age = cur_time_rel - last_hit_time_[vidx];
+            if (age < 0.0f) {
+              last_hit_time_[vidx] = cur_time_rel;
+              age = 0.0f;
+            }
+            if (age > clear_t) {
+              log_odds_[vidx] = 0;
+              last_hit_time_[vidx] = 0.0f;
+              if (col_occ_count_[cidx] > 0) {
+                col_occ_count_[cidx]--;
+              }
+              continue;
+            } else if (age > keep_t) {
+              const int16_t step_decay = is_ground_layer ? 2 : 4;
+              const int16_t decayed = static_cast<int16_t>(
+                  std::max<int>(0, static_cast<int>(log_odds_[vidx]) -
+                                       static_cast<int>(step_decay)));
+              log_odds_[vidx] = decayed;
+              if (decayed < l_occ_thresh_) {
+                if (col_occ_count_[cidx] > 0) {
+                  col_occ_count_[cidx]--;
+                }
+                continue;
+              }
+            }
+          }
+
+          if (first_zi < 0) {
+            first_zi = zi;
+            first_z = wz;
+          }
+          mask |= (uint64_t{1} << zi);
+          if (last_hit_time_[vidx] > max_hit_t) {
+            max_hit_t = last_hit_time_[vidx];
+          }
+        }
+
+        if (mask != 0) {
+          ColInfo &ci = cols_[row_off + static_cast<size_t>(iy)];
+          ci.valid = true;
+          ci.wx = wx;
+          ci.wy = (static_cast<double>(gy) + 0.5) * resolution_;
+          ci.z_low = first_z;
+          ci.z_surf = first_z;
+          ci.col_last_hit_time = max_hit_t;
+          ci.occ_mask = mask;
+        }
+      }
+    }
+
+    // Stage 1.5: Robot-seeded connected ground reference ground_z(x, y)
+    // via BFS flood-fill + smooth gap interpolation across occluded tunnel
+    // floors (max 8 cells = 0.40m from each side).
+    std::fill(ground_valid_.begin(), ground_valid_.end(), 0);
+    std::fill(ground_gap_dist_.begin(), ground_gap_dist_.end(), 255);
+    bfs_queue_.clear();
+
+    auto findLowestNearZ = [&](uint64_t mask, double ref_z, double max_dz,
+                               double &out_z) -> bool {
+      uint64_t m = mask;
+      while (m != 0) {
+        const int zi = __builtin_ctzll(m);
+        m &= (m - 1);
+        const double wz = z_world_lut_[static_cast<size_t>(zi)];
+        if (std::abs(wz - ref_z) <= max_dz) {
+          out_z = wz;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const int rix = std::clamp(
+        static_cast<int>(std::floor(r_x * inv_resolution_)) - origin_gx_, 0,
+        nx_ - 1);
+    const int riy = std::clamp(
+        static_cast<int>(std::floor(r_y * inv_resolution_)) - origin_gy_, 0,
+        ny_ - 1);
+
+    constexpr int kSeedRadius = 13; // 0.65m around robot footprint
+    for (int dx = -kSeedRadius; dx <= kSeedRadius; ++dx) {
+      const int ix = rix + dx;
+      if (ix < 0 || ix >= nx_) {
+        continue;
+      }
+      for (int dy = -kSeedRadius; dy <= kSeedRadius; ++dy) {
+        if (dx * dx + dy * dy > kSeedRadius * kSeedRadius) {
+          continue;
+        }
+        const int iy = riy + dy;
+        if (iy < 0 || iy >= ny_) {
+          continue;
+        }
+        const size_t idx =
+            static_cast<size_t>(ix) * ny_sz + static_cast<size_t>(iy);
+        if (!cols_[idx].valid) {
+          continue;
+        }
+        double z_cand = 0.0;
+        if (findLowestNearZ(cols_[idx].occ_mask, r_z, 0.18, z_cand)) {
+          ground_z_[idx] = z_cand;
+          ground_valid_[idx] = 1;
+          ground_gap_dist_[idx] = 0;
+          bfs_queue_.push_back(static_cast<int>(idx));
+        }
+      }
+    }
+    const size_t r_idx =
+        static_cast<size_t>(rix) * ny_sz + static_cast<size_t>(riy);
+    if (!ground_valid_[r_idx]) {
+      ground_z_[r_idx] = r_z;
+      ground_valid_[r_idx] = 1;
+      ground_gap_dist_[r_idx] = 0;
+      bfs_queue_.push_back(static_cast<int>(r_idx));
+    }
+
+    auto hasFreeSpaceBelow = [&](int nix, int niy, double z_lo_check,
+                                 double z_hi_check, float col_hit_t) -> bool {
+      const int gx_n = origin_gx_ + nix;
+      const int gy_n = origin_gy_ + niy;
+      const size_t base_idx =
+          (static_cast<size_t>(wrapCoord(gx_n, nx_)) * ny_sz +
+           static_cast<size_t>(wrapCoord(gy_n, ny_))) *
+          nz_sz;
+      const int zi_lo = std::max(
+          0, static_cast<int>(std::floor(z_lo_check * inv_resolution_)) -
+                 origin_gz_);
+      const int zi_hi = std::min(
+          nz_ - 1, static_cast<int>(std::floor(z_hi_check * inv_resolution_)) -
+                       origin_gz_);
+      const float min_miss_t = col_hit_t - 1.0f;
+      for (int zi = zi_lo; zi <= zi_hi; ++zi) {
+        const size_t vidx =
+            base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+        if (log_odds_[vidx] < 0 && last_miss_time_[vidx] >= min_miss_t) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Phase A: BFS across real connected ground cells
+    size_t q_head = 0;
+    while (q_head < bfs_queue_.size()) {
+      const int cur = bfs_queue_[q_head++];
+      const int cx = cur / ny_;
+      const int cy = cur % ny_;
+      const double gz_cur = ground_z_[static_cast<size_t>(cur)];
+
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int nix = cx + dx;
+        if (nix < 0 || nix >= nx_) {
+          continue;
+        }
+        const size_t nrow = static_cast<size_t>(nix) * ny_sz;
+        for (int dy = -1; dy <= 1; ++dy) {
+          if (dx == 0 && dy == 0) {
+            continue;
+          }
+          const int niy = cy + dy;
+          if (niy < 0 || niy >= ny_) {
+            continue;
+          }
+          const size_t nidx = nrow + static_cast<size_t>(niy);
+          if (ground_valid_[nidx] || !cols_[nidx].valid) {
+            continue;
+          }
+          double z_cand = 0.0;
+          if (findLowestNearZ(cols_[nidx].occ_mask, gz_cur, step_height_thresh_,
+                              z_cand)) {
+            // Prevent BFS from climbing from a ramp crest onto a floating
+            // tunnel beam that has raycast free space underneath it.
+            if (z_cand >= gz_cur + 0.10 &&
+                hasFreeSpaceBelow(nix, niy, gz_cur - 0.05, z_cand - resolution_,
+                                  cols_[nidx].col_last_hit_time)) {
+              continue;
+            }
+            ground_z_[nidx] = z_cand;
+            ground_valid_[nidx] = 1;
+            ground_gap_dist_[nidx] = 0;
+            bfs_queue_.push_back(static_cast<int>(nidx));
+          }
+        }
+      }
+    }
+
+    // Phase B: Smooth gap interpolation across occluded tunnel floors / scan
+    // gaps (up to 12 cells = 0.60m when column is empty or overhead-only so
+    // ground_z_ carries cleanly under downhill tunnel entrances; 8 cells
+    // otherwise).
+    constexpr uint8_t kMaxGapCellsNormal = 8;
+    constexpr uint8_t kMaxGapCellsTunnel = 12;
+    q_head = 0;
+    while (q_head < bfs_queue_.size()) {
+      const int cur = bfs_queue_[q_head++];
+      const uint8_t cur_gap = ground_gap_dist_[static_cast<size_t>(cur)];
+      if (cur_gap >= kMaxGapCellsTunnel) {
+        continue;
+      }
+      const int cx = cur / ny_;
+      const int cy = cur % ny_;
+      const double gz_cur = ground_z_[static_cast<size_t>(cur)];
+
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int nix = cx + dx;
+        if (nix < 0 || nix >= nx_) {
+          continue;
+        }
+        const size_t nrow = static_cast<size_t>(nix) * ny_sz;
+        for (int dy = -1; dy <= 1; ++dy) {
+          if (dx == 0 && dy == 0) {
+            continue;
+          }
+          const int niy = cy + dy;
+          if (niy < 0 || niy >= ny_) {
+            continue;
+          }
+          const size_t nidx = nrow + static_cast<size_t>(niy);
+          if (ground_valid_[nidx]) {
+            continue;
+          }
+          const bool unobstructed_tunnel_gap =
+              (!cols_[nidx].valid ||
+               cols_[nidx].z_low >= gz_cur + robot_height_);
+          const uint8_t max_gap =
+              unobstructed_tunnel_gap ? kMaxGapCellsTunnel : kMaxGapCellsNormal;
+          if (cur_gap >= max_gap) {
+            continue;
+          }
+          double z_cand = 0.0;
+          const bool valid_ground_reanchor =
+              cols_[nidx].valid &&
+              findLowestNearZ(cols_[nidx].occ_mask, gz_cur, 0.14, z_cand) &&
+              !(z_cand >= gz_cur + 0.10 &&
+                hasFreeSpaceBelow(nix, niy, gz_cur - 0.05, z_cand - resolution_,
+                                  cols_[nidx].col_last_hit_time));
+          if (valid_ground_reanchor) {
+            ground_z_[nidx] = z_cand;
+            ground_valid_[nidx] = 1;
+            ground_gap_dist_[nidx] = 0;
+            bfs_queue_.push_back(static_cast<int>(nidx));
+          } else {
+            // Smoothly average already-valid neighbor ground_z values
+            double sum_gz = 0.0;
+            int cnt_gz = 0;
+            for (int gx_d = -1; gx_d <= 1; ++gx_d) {
+              const int ax = nix + gx_d;
+              if (ax < 0 || ax >= nx_) {
+                continue;
+              }
+              for (int gy_d = -1; gy_d <= 1; ++gy_d) {
+                const int ay = niy + gy_d;
+                if (ay < 0 || ay >= ny_) {
+                  continue;
+                }
+                const size_t aidx =
+                    static_cast<size_t>(ax) * ny_sz + static_cast<size_t>(ay);
+                if (ground_valid_[aidx]) {
+                  sum_gz += ground_z_[aidx];
+                  cnt_gz++;
+                }
+              }
+            }
+            ground_z_[nidx] = (cnt_gz > 0) ? (sum_gz / cnt_gz) : gz_cur;
+            ground_valid_[nidx] = 1;
+            ground_gap_dist_[nidx] = static_cast<uint8_t>(cur_gap + 1);
+            bfs_queue_.push_back(static_cast<int>(nidx));
+          }
+        }
+      }
+    }
+
+    // Stage 1.6: Edge-preserving 3x3 smoothing of ground_z_ -> ground_z_smooth_
+    // Removes 0.05m Z-voxel quantization staircases on ramps while preserving
+    // sharp step/cliff discontinuities (|dz| <= step_height_thresh_).
+    for (int ix = 0; ix < nx_; ++ix) {
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      for (int iy = 0; iy < ny_; ++iy) {
+        const size_t idx = row_off + static_cast<size_t>(iy);
+        if (!ground_valid_[idx]) {
+          ground_z_smooth_[idx] = 0.0;
+          continue;
+        }
+        const double gz0 = ground_z_[idx];
+        double sum_g = gz0;
+        int cnt_g = 1;
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int nix = ix + dx;
+          if (nix < 0 || nix >= nx_) {
+            continue;
+          }
+          const size_t nrow = static_cast<size_t>(nix) * ny_sz;
+          for (int dy = -1; dy <= 1; ++dy) {
+            if (dx == 0 && dy == 0) {
+              continue;
+            }
+            const int niy = iy + dy;
+            if (niy < 0 || niy >= ny_) {
+              continue;
+            }
+            const size_t nidx = nrow + static_cast<size_t>(niy);
+            if (ground_valid_[nidx] &&
+                std::abs(ground_z_[nidx] - gz0) <= step_height_thresh_) {
+              sum_g += ground_z_[nidx];
+              cnt_g++;
+            }
+          }
+        }
+        ground_z_smooth_[idx] = sum_g / static_cast<double>(cnt_g);
+      }
+    }
+
+    // Stage 2: Strict column classification against ramp-protected ground_ref
+    // and vertical continuity check ([0.08, 0.155) vs [0.155, robot_height_)).
+    const double eff_min_clearance = std::max(min_clearance_, 0.11);
+    const double lower_body_top =
+        std::min(0.155, std::max(eff_min_clearance, robot_height_ - 0.08));
+    const double terrain_max_r_sq =
+        terrain_analysis_max_range_ * terrain_analysis_max_range_;
+    for (int ix = 0; ix < nx_; ++ix) {
+      const int gx = origin_gx_ + ix;
+      const int wx_idx = wrapCoord(gx, nx_);
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      for (int iy = 0; iy < ny_; ++iy) {
+        const size_t idx = row_off + static_cast<size_t>(iy);
+        ColInfo &ci = cols_[idx];
+        if (!ci.valid) {
+          continue;
+        }
+
+        const bool has_gref = (ground_valid_[idx] != 0);
+        double gz = ci.z_low;
+        if (has_gref) {
+          double z_obs_ground = 0.0;
+          if (findLowestNearZ(ci.occ_mask, ground_z_smooth_[idx],
+                              step_height_thresh_, z_obs_ground)) {
+            // Protect lower floor at ramp/tunnel mouth from upslope smoothing
+            // bias shrinking overhead clearance.
+            gz = std::min(z_obs_ground, ground_z_smooth_[idx]);
+          } else {
+            gz = ground_z_smooth_[idx];
+          }
+        }
+
+        uint64_t m = ci.occ_mask;
+        bool found_surf = false;
+        int floor_top_zi = -1;
+        bool found_body = false;
+        bool found_lower_body = false;
+        bool found_upper_body = false;
+        bool found_overhead = false;
+        bool found_high_ceiling = false;
+        double z_high_ceiling = 0.0;
+
+        while (m != 0) {
+          const int zi = __builtin_ctzll(m);
+          m &= (m - 1);
+          const double wz = z_world_lut_[static_cast<size_t>(zi)];
+          const double h_rel = wz - gz;
+
+          if (h_rel >= -0.15 && h_rel <= 0.08) {
+            floor_top_zi = zi;
+          }
+          if (h_rel >= 0.08 && h_rel < lower_body_top) {
+            found_lower_body = true;
+          }
+          if (h_rel >= -0.15 && h_rel < eff_min_clearance) {
+            if (!found_surf) {
+              ci.z_surf = wz;
+              found_surf = true;
+            }
+          } else if (h_rel >= eff_min_clearance && h_rel < robot_height_) {
+            if (h_rel >= lower_body_top) {
+              found_upper_body = true;
+            }
+            if (!found_body) {
+              ci.first_body_pt = Eigen::Vector3d(ci.wx, ci.wy, wz);
+              found_body = true;
+            }
+          } else if (h_rel >= robot_height_ && h_rel <= overhead_max_height_) {
+            if (!found_overhead) {
+              ci.first_overhead_pt = Eigen::Vector3d(ci.wx, ci.wy, wz);
+              found_overhead = true;
+            }
+          } else if (h_rel > overhead_max_height_) {
+            if (!found_high_ceiling) {
+              z_high_ceiling = wz;
+              found_high_ceiling = true;
+            }
+          }
+        }
+
+        // Contiguous vertical-gap check (uphill/downhill tunnel-beam symmetry):
+        // If a column has floor occupancy (<= gz + 0.08) separated by a
+        // contiguous empty air gap of >= 3 voxels (>= 0.15m) from an upper beam
+        // cluster (z_high >= gz + 0.18m), classify as TUNNEL_OVERHEAD even if
+        // slope quantization puts z_high 1 voxel below robot_height_ = 0.235m.
+        if (found_surf && floor_top_zi >= 0 && floor_top_zi + 1 < nz_) {
+          const uint64_t above_mask =
+              ci.occ_mask & (~((uint64_t{1} << (floor_top_zi + 1)) - 1));
+          if (above_mask != 0) {
+            const int next_occ_zi = __builtin_ctzll(above_mask);
+            const int empty_gap_voxels = next_occ_zi - floor_top_zi - 1;
+            const double z_high =
+                z_world_lut_[static_cast<size_t>(next_occ_zi)];
+            if (empty_gap_voxels >= 3 && (z_high - gz) >= 0.18 &&
+                (z_high - gz) <= overhead_max_height_) {
+              found_body = false;
+              found_lower_body = false;
+              found_overhead = true;
+              ci.first_overhead_pt = Eigen::Vector3d(ci.wx, ci.wy, z_high);
+            }
+          }
+        }
+
+        ci.has_surface = found_surf;
+        ci.has_lower_body_obs = found_lower_body;
+        ci.has_upper_body_only = (!found_lower_body && found_upper_body);
+
+        // Case (a): Column has empty lower band [0.08, 0.17), floating upper
+        // band [0.17, robot_height_), AND overhead occupancy >= robot_height_
+        // in the same column -> tunnel-beam bottom quantization, NOT wall.
+        if (ci.has_upper_body_only && found_overhead) {
+          found_body = false;
+        }
+        ci.has_body_obs = found_body;
+
+        if (!found_body && found_overhead) {
+          if (found_surf) {
+            // Ground-backed TUNNEL_OVERHEAD: verified ground below + clear
+            // body band + overhead >= robot_height_
+            ci.has_overhead = true;
+            ci.ground_backed_overhead = true;
+          } else if (has_gref) {
+            // Occluded floor beneath beam: verify RECENT raycast free space
+            // underneath in [gz + 0.05, gz + robot_height_)
+            const int gy = origin_gy_ + iy;
+            const int wy_idx = wrapCoord(gy, ny_);
+            const size_t base_idx = (static_cast<size_t>(wx_idx) * ny_sz +
+                                     static_cast<size_t>(wy_idx)) *
+                                    nz_sz;
+            const int zi_lo = std::max(
+                0, static_cast<int>(std::floor((gz + 0.05) * inv_resolution_)) -
+                       origin_gz_);
+            const int zi_hi = std::min(
+                nz_ - 1, static_cast<int>(std::floor(
+                             (std::min(ci.first_overhead_pt.z() - resolution_,
+                                       gz + robot_height_)) *
+                             inv_resolution_)) -
+                             origin_gz_);
+            const float min_miss_t = ci.col_last_hit_time - 0.5f;
+            int recent_free_below = 0;
+            for (int zi = zi_lo; zi <= zi_hi; ++zi) {
+              const size_t vidx =
+                  base_idx +
+                  static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+              if (log_odds_[vidx] < 0 && last_miss_time_[vidx] >= min_miss_t) {
+                recent_free_below++;
+                if (recent_free_below >= 1) {
+                  break;
+                }
+              }
+            }
+            if (recent_free_below >= 1) {
+              ci.has_overhead = true;
+            } else {
+              // Unverified floating vertical face with NO recent free space
+              // underneath -> provisionally BODY_OBSTACLE at all ranges
+              // (Stage 2.1 may still upgrade if directly adjacent to
+              // ground-backed tunnel with no body-band wall).
+              ci.has_body_obs = true;
+              ci.first_body_pt = ci.first_overhead_pt;
+            }
+          }
+        } else if (!found_body && !found_surf && found_high_ceiling) {
+          // High ceiling (> overhead_max_height_): never SURFACE
+          ci.has_overhead = true;
+          ci.first_overhead_pt = Eigen::Vector3d(ci.wx, ci.wy, z_high_ceiling);
+        }
+      }
+    }
+
+    // Stage 2.1: Safe 2-pass TUNNEL_OVERHEAD propagation into occluded-floor
+    // beam columns ONLY when adjacent to verified ground-backed overhead at
+    // matching Z AND with zero body-band occupancy (never into real walls!).
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int ix = 0; ix < nx_; ++ix) {
+        const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+        for (int iy = 0; iy < ny_; ++iy) {
+          const size_t idx = row_off + static_cast<size_t>(iy);
+          ColInfo &ci = cols_[idx];
+          if (!ci.valid || ci.has_surface || ci.has_overhead ||
+              !ground_valid_[idx]) {
+            continue;
+          }
+          // Must have ZERO occupied voxels in body band [gz+min_cl, gz+rob_h)
+          const double gz = ground_z_smooth_[idx];
+          if (ci.first_body_pt.z() - gz < robot_height_) {
+            continue;
+          }
+          bool has_verified_ov_nbr = false;
+          bool has_true_body_nbr = false;
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int nix = ix + dx;
+            if (nix < 0 || nix >= nx_) {
+              continue;
+            }
+            for (int dy = -1; dy <= 1; ++dy) {
+              if (dx == 0 && dy == 0) {
+                continue;
+              }
+              const int niy = iy + dy;
+              if (niy < 0 || niy >= ny_) {
+                continue;
+              }
+              const size_t nidx =
+                  static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
+              const ColInfo &nci = cols_[nidx];
+              if (nci.has_body_obs && ground_valid_[nidx] &&
+                  (nci.first_body_pt.z() - ground_z_smooth_[nidx]) <
+                      robot_height_) {
+                has_true_body_nbr = true;
+              }
+              if (nci.has_overhead && std::abs(nci.first_overhead_pt.z() -
+                                               ci.first_body_pt.z()) <= 0.15) {
+                has_verified_ov_nbr = true;
+              }
+            }
+          }
+          if (has_verified_ov_nbr && !has_true_body_nbr) {
+            ci.has_body_obs = false;
+            ci.has_overhead = true;
+            ci.first_overhead_pt = ci.first_body_pt;
+          }
+        }
+      }
+    }
+
+    // Stage 2.1b: Case (b) 2-pass tunnel-beam bottom quantization
+    // reclassification. If a column has empty lower band [0.08, 0.155) and ONLY
+    // floating [0.155, robot_height_) occupancy while adjacent to a
+    // TUNNEL_OVERHEAD neighbor (with no lower-band obstacle), reclassify as
+    // TUNNEL_OVERHEAD (2 passes clear 2-cell-wide bridge lips at tunnel
+    // mouths).
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int ix = 0; ix < nx_; ++ix) {
+        const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+        for (int iy = 0; iy < ny_; ++iy) {
+          const size_t idx = row_off + static_cast<size_t>(iy);
+          ColInfo &ci = cols_[idx];
+          if (!ci.valid || !ci.has_body_obs || !ci.has_upper_body_only ||
+              ci.has_lower_body_obs) {
+            continue;
+          }
+          bool has_overhead_nbr = false;
+          for (int dx = -1; dx <= 1 && !has_overhead_nbr; ++dx) {
+            const int nix = ix + dx;
+            if (nix < 0 || nix >= nx_) {
+              continue;
+            }
+            for (int dy = -1; dy <= 1; ++dy) {
+              if (dx == 0 && dy == 0) {
+                continue;
+              }
+              const int niy = iy + dy;
+              if (niy < 0 || niy >= ny_) {
+                continue;
+              }
+              const ColInfo &nci = cols_[static_cast<size_t>(nix) * ny_sz +
+                                         static_cast<size_t>(niy)];
+              if (nci.has_overhead && !nci.has_lower_body_obs) {
+                has_overhead_nbr = true;
+                break;
+              }
+            }
+          }
+          if (has_overhead_nbr) {
+            ci.has_body_obs = false;
+            ci.has_overhead = true;
+            ci.first_overhead_pt = ci.first_body_pt;
+          }
+        }
+      }
+    }
+
+    // Stage 2.2: Morphological denoising of BODY_OBSTACLE (drop isolated
+    // 0-neighbor specks when min_body_obs_neighbors_ == 1).
+    for (size_t i = 0; i < total_cols; ++i) {
+      raw_body_obs_[i] = cols_[i].has_body_obs ? 1 : 0;
+    }
+    for (int ix = 0; ix < nx_; ++ix) {
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      for (int iy = 0; iy < ny_; ++iy) {
+        const size_t idx = row_off + static_cast<size_t>(iy);
+        if (!raw_body_obs_[idx]) {
+          continue;
+        }
+        int nbr_obs = 0;
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int nix = ix + dx;
+          if (nix < 0 || nix >= nx_) {
+            continue;
+          }
+          for (int dy = -1; dy <= 1; ++dy) {
+            if (dx == 0 && dy == 0) {
+              continue;
+            }
+            const int niy = iy + dy;
+            if (niy < 0 || niy >= ny_) {
+              continue;
+            }
+            if (raw_body_obs_[static_cast<size_t>(nix) * ny_sz +
+                              static_cast<size_t>(niy)]) {
+              nbr_obs++;
+            }
+          }
+        }
+        if (nbr_obs < min_body_obs_neighbors_) {
+          cols_[idx].has_body_obs = false;
+        }
+      }
+    }
+
+    // Stage 2.5: Edge-preserving 3x3 smoothed surface height for slope/drop-off
+    std::fill(z_smooth_valid_.begin(), z_smooth_valid_.end(), 0);
+    for (int ix = 0; ix < nx_; ++ix) {
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      for (int iy = 0; iy < ny_; ++iy) {
+        const size_t idx = row_off + static_cast<size_t>(iy);
+        const ColInfo &ci = cols_[idx];
+        if (!ci.valid || !ci.has_surface || ci.has_body_obs) {
+          continue;
+        }
+        const double z0 =
+            ground_valid_[idx] ? ground_z_smooth_[idx] : ci.z_surf;
+        double sum_z = 0.0;
+        int cnt = 0;
+        for (int dx = -1; dx <= 1; ++dx) {
+          const int nix = ix + dx;
+          if (nix < 0 || nix >= nx_) {
+            continue;
+          }
+          for (int dy = -1; dy <= 1; ++dy) {
+            const int niy = iy + dy;
+            if (niy < 0 || niy >= ny_) {
+              continue;
+            }
+            const size_t nidx =
+                static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
+            const ColInfo &nci = cols_[nidx];
+            if (nci.valid && nci.has_surface && !nci.has_body_obs) {
+              const double nz_v =
+                  ground_valid_[nidx] ? ground_z_smooth_[nidx] : nci.z_surf;
+              if (std::abs(nz_v - z0) < step_height_thresh_) {
+                sum_z += nz_v;
+                cnt++;
+              }
+            }
+          }
+        }
+        if (cnt >= 3) {
+          z_smooth_[idx] = sum_z / static_cast<double>(cnt);
+          z_smooth_valid_[idx] = 1;
+        }
+      }
+    }
+
+    // Stage 3: 8-direction cross-shadow drop-off lookahead + 7x7 outlier-
+    // rejected plane-fit slope + unified self-robot filter.
+    const double max_slope_tan = std::tan(max_slope_deg_ * M_PI / 180.0);
+    const double self_r_sq = self_filter_radius_ * self_filter_radius_;
+    static constexpr int kDirs[8][2] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
+                                        {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    const int max_look_steps = std::max(
+        2, static_cast<int>(std::ceil(drop_lookahead_dist_ * inv_resolution_)));
+
+    std::fill(sem_grid_.begin(), sem_grid_.end(), SemanticType::UNKNOWN);
+
+    for (int ix = 0; ix < nx_; ++ix) {
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      for (int iy = 0; iy < ny_; ++iy) {
+        const size_t c_idx = row_off + static_cast<size_t>(iy);
+        const ColInfo &ci = cols_[c_idx];
+        if (!ci.valid) {
+          continue;
+        }
+
+        const double wx = ci.wx;
+        const double wy = ci.wy;
+        const double rdx = wx - r_x;
+        const double rdy = wy - r_y;
+        const double r_dist_sq = rdx * rdx + rdy * rdy;
+        const bool inside_self = r_dist_sq < self_r_sq;
+        const bool within_terrain_range = r_dist_sq <= terrain_max_r_sq;
+
+        const bool has_surface = ci.has_surface;
+        const bool has_body_obs = (!inside_self && ci.has_body_obs);
+        const bool has_overhead = ci.has_overhead;
+
+        bool is_dropoff = false;
+        bool is_steep_or_step = false;
+
+        if (!inside_self && within_terrain_range && has_surface &&
+            !has_body_obs && z_smooth_valid_[c_idx]) {
+          const double z_here = z_smooth_[c_idx];
+
+          // 3a: 8-direction cross-shadow drop-off lookahead (0.40m)
+          int dropoff_dirs = 0;
+          for (int d = 0; d < 8; ++d) {
+            const int ddx = kDirs[d][0];
+            const int ddy = kDirs[d][1];
+            const double step_len = (ddx != 0 && ddy != 0)
+                                        ? (resolution_ * 1.41421356)
+                                        : resolution_;
+            for (int k = 1; k <= max_look_steps; ++k) {
+              const double dist = static_cast<double>(k) * step_len;
+              if (dist > drop_lookahead_dist_) {
+                break;
+              }
+              const int nix = ix + k * ddx;
+              const int niy = iy + k * ddy;
+              if (nix < 0 || nix >= nx_ || niy < 0 || niy >= ny_) {
+                break;
+              }
+              const size_t n_idx =
+                  static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
+              const ColInfo &nci = cols_[n_idx];
+              if (!nci.valid) {
+                continue; // Cross empty/shadow cells
+              }
+              // Compare against raw nci.z_low (works even when lower floor
+              // below a highland cliff is disconnected from BFS ground_valid_)
+              const double drop = z_here - nci.z_low;
+              if (drop >= max_drop_height_ &&
+                  (drop / dist) >= drop_slope_tan_) {
+                dropoff_dirs++;
+                break;
+              }
+              // Stop if hitting a solid wall rising ABOVE z_here, or a
+              // same-level surface.
+              if (nci.has_body_obs &&
+                  nci.first_body_pt.z() > z_here + min_clearance_) {
+                break;
+              }
+              if (nci.has_surface) {
+                break;
+              }
+            }
+          }
+          if (dropoff_dirs >= 2) {
+            is_dropoff = true;
+          }
+
+          // 3b: Crisp immediate step check + 7x7 outlier-rejected plane-fit
+          // slope (skip under TUNNEL_OVERHEAD so ramp quantization under beams
+          // never turns a tunnel floor into STEEP_SLOPE).
+          if (!is_dropoff && !has_overhead) {
+            int step_votes = 0;
+            double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;
+            double sum_xx = 0.0, sum_xy = 0.0, sum_yy = 0.0;
+            double sum_xz = 0.0, sum_yz = 0.0;
+            double z_patch_min = z_here;
+            double z_patch_max = z_here;
+            int fit_cnt = 0;
+
+            for (int dx = -kSlopeRadius; dx <= kSlopeRadius; ++dx) {
+              const int nix = ix + dx;
+              if (nix < 0 || nix >= nx_) {
+                continue;
+              }
+              const double ox = static_cast<double>(dx) * resolution_;
+              const int lut_row = (dx + kSlopeRadius) * kSlopeSize;
+              const size_t nrow_off = static_cast<size_t>(nix) * ny_sz;
+
+              for (int dy = -kSlopeRadius; dy <= kSlopeRadius; ++dy) {
+                const int niy = iy + dy;
+                if (niy < 0 || niy >= ny_) {
+                  continue;
+                }
+                const size_t n_idx = nrow_off + static_cast<size_t>(niy);
+                if (!z_smooth_valid_[n_idx]) {
+                  continue;
+                }
+
+                const double nz_val = z_smooth_[n_idx];
+                const double dz = nz_val - z_here;
+
+                if (dx != 0 || dy != 0) {
+                  const double dist_xy = nbr_dist_lut_[static_cast<size_t>(
+                      lut_row + dy + kSlopeRadius)];
+                  if (dist_xy <= 0.11 && dz >= step_height_thresh_) {
+                    step_votes++;
+                  }
+                }
+
+                // Reject curb/wall-base outliers (> step_height_thresh_) from
+                // the 7x7 plane fit so corridor floors stay flat.
+                if (std::abs(dz) <= step_height_thresh_) {
+                  const double oy = static_cast<double>(dy) * resolution_;
+                  sum_x += ox;
+                  sum_y += oy;
+                  sum_z += dz;
+                  sum_xx += ox * ox;
+                  sum_xy += ox * oy;
+                  sum_yy += oy * oy;
+                  sum_xz += ox * dz;
+                  sum_yz += oy * dz;
+                  if (nz_val < z_patch_min) {
+                    z_patch_min = nz_val;
+                  }
+                  if (nz_val > z_patch_max) {
+                    z_patch_max = nz_val;
+                  }
+                  fit_cnt++;
+                }
+              }
+            }
+
+            if (step_votes >= 2) {
+              is_steep_or_step = true;
+            } else if (fit_cnt >= 14 && (z_patch_max - z_patch_min) >= 0.09) {
+              const double inv_n = 1.0 / static_cast<double>(fit_cnt);
+              const double mx = sum_x * inv_n;
+              const double my = sum_y * inv_n;
+              const double mz = sum_z * inv_n;
+              const double cxx = sum_xx - sum_x * mx;
+              const double cxy = sum_xy - sum_x * my;
+              const double cyy = sum_yy - sum_y * my;
+              const double cxz = sum_xz - sum_x * mz;
+              const double cyz = sum_yz - sum_y * mz;
+              const double det = cxx * cyy - cxy * cxy;
+              if (cxx > 1e-4 && cyy > 1e-4 && det > 1e-5) {
+                const double gx = (cyy * cxz - cxy * cyz) / det;
+                const double gy = (cxx * cyz - cxy * cxz) / det;
+                const double slope_tan = std::sqrt(gx * gx + gy * gy);
+                if (slope_tan > max_slope_tan) {
+                  if (mz < -0.04 && slope_tan >= drop_slope_tan_) {
+                    is_dropoff = true;
+                  } else {
+                    is_steep_or_step = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (has_body_obs) {
+          sem_grid_[c_idx] = SemanticType::BODY_OBSTACLE;
+        } else if (has_overhead) {
+          sem_grid_[c_idx] = is_dropoff ? SemanticType::DROP_OFF
+                                        : SemanticType::TUNNEL_OVERHEAD;
+        } else if (is_dropoff) {
+          sem_grid_[c_idx] = SemanticType::DROP_OFF;
+        } else if (is_steep_or_step) {
+          sem_grid_[c_idx] = SemanticType::STEEP_SLOPE;
+        } else if (has_surface) {
+          sem_grid_[c_idx] = SemanticType::SURFACE;
+        }
+      }
+    }
+
+    // Stage 3.5: 1-pass morphological filter on STEEP_SLOPE and DROP_OFF —
+    // drop isolated specks with < 2 same-class 8-neighbors so single-cell
+    // quantization noise never blocks a tunnel centerline or ramp transition.
+    auto denoiseClass = [&](SemanticType target_sem) {
+      for (size_t i = 0; i < total_cols; ++i) {
+        raw_body_obs_[i] = (sem_grid_[i] == target_sem) ? 1 : 0;
+      }
+      for (int ix = 0; ix < nx_; ++ix) {
+        const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+        for (int iy = 0; iy < ny_; ++iy) {
+          const size_t idx = row_off + static_cast<size_t>(iy);
+          if (!raw_body_obs_[idx]) {
+            continue;
+          }
+          int nbr_same = 0;
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int nix = ix + dx;
+            if (nix < 0 || nix >= nx_) {
+              continue;
+            }
+            for (int dy = -1; dy <= 1; ++dy) {
+              if (dx == 0 && dy == 0) {
+                continue;
+              }
+              const int niy = iy + dy;
+              if (niy < 0 || niy >= ny_) {
+                continue;
+              }
+              if (raw_body_obs_[static_cast<size_t>(nix) * ny_sz +
+                                static_cast<size_t>(niy)]) {
+                nbr_same++;
+              }
+            }
+          }
+          if (nbr_same < 2) {
+            sem_grid_[idx] = SemanticType::SURFACE;
+          }
+        }
+      }
+    };
+    denoiseClass(SemanticType::STEEP_SLOPE);
+    denoiseClass(SemanticType::DROP_OFF);
+
+    // Stage 4a: Update per-column 2D Schmitt-trigger hysteresis (0..4,
+    // activate at >=2, clear at ==0) for both lethal obstacles and
+    // TUNNEL_OVERHEAD, unifying terrain_grid, obstacle_points, and layer_type.
+    for (int ix = 0; ix < nx_; ++ix) {
+      const int gx = origin_gx_ + ix;
+      const int wx_idx = wrapCoord(gx, nx_);
+      const double cell_wx = (static_cast<double>(gx) + 0.5) * resolution_;
+      const double rdx = cell_wx - r_x;
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      const size_t ring_row_off = static_cast<size_t>(wx_idx) * ny_sz;
+
+      for (int iy = 0; iy < ny_; ++iy) {
+        const int gy = origin_gy_ + iy;
+        const int wy_idx = wrapCoord(gy, ny_);
+        const double cell_wy = (static_cast<double>(gy) + 0.5) * resolution_;
+        const double rdy = cell_wy - r_y;
+        const size_t c_idx = row_off + static_cast<size_t>(iy);
+        const size_t r_cidx = ring_row_off + static_cast<size_t>(wy_idx);
+
+        const SemanticType sem = sem_grid_[c_idx];
+        const bool inside_self = (rdx * rdx + rdy * rdy) < self_r_sq;
+        const bool raw_lethal =
+            (!inside_self && (sem == SemanticType::BODY_OBSTACLE ||
+                              sem == SemanticType::DROP_OFF ||
+                              sem == SemanticType::STEEP_SLOPE));
+        const bool raw_overhead =
+            (!inside_self && sem == SemanticType::TUNNEL_OVERHEAD);
+
+        // Obstacle Schmitt trigger (0..4, latch >=2, clear ==0)
+        if (inside_self) {
+          obs_confirm_cnt_[r_cidx] = 0;
+          obs_active_[r_cidx] = 0;
+        } else if (raw_lethal) {
+          if (obs_confirm_cnt_[r_cidx] < 4) {
+            obs_confirm_cnt_[r_cidx]++;
+          }
+          if (obs_confirm_cnt_[r_cidx] >= 2) {
+            obs_active_[r_cidx] = 1;
+          }
+          obs_sem_[r_cidx] = static_cast<uint8_t>(sem);
+          obs_z_[r_cidx] =
+              (sem == SemanticType::BODY_OBSTACLE)
+                  ? static_cast<float>(cols_[c_idx].first_body_pt.z())
+                  : static_cast<float>(cols_[c_idx].z_surf + 0.12);
+        } else {
+          if (obs_confirm_cnt_[r_cidx] > 0) {
+            obs_confirm_cnt_[r_cidx]--;
+          }
+          if (obs_confirm_cnt_[r_cidx] == 0) {
+            obs_active_[r_cidx] = 0;
+          }
+        }
+
+        // Overhead Schmitt trigger (0..4, latch >=2, clear ==0; suppressed
+        // whenever column is an active obstacle or inside self-cylinder).
+        if (inside_self || obs_active_[r_cidx] != 0) {
+          ov_confirm_cnt_[r_cidx] = 0;
+          ov_active_[r_cidx] = 0;
+        } else if (raw_overhead) {
+          if (ov_confirm_cnt_[r_cidx] < 4) {
+            ov_confirm_cnt_[r_cidx]++;
+          }
+          if (ov_confirm_cnt_[r_cidx] >= 2) {
+            ov_active_[r_cidx] = 1;
+          }
+          ov_z_[r_cidx] =
+              static_cast<float>(cols_[c_idx].first_overhead_pt.z());
+        } else {
+          if (ov_confirm_cnt_[r_cidx] > 0) {
+            ov_confirm_cnt_[r_cidx]--;
+          }
+          if (ov_confirm_cnt_[r_cidx] == 0) {
+            ov_active_[r_cidx] = 0;
+          }
+        }
+
+        active_obs_grid_[c_idx] = obs_active_[r_cidx];
+      }
+    }
+
+    // Stage 4b: Emit OccupancyGrid & PointCloud2 buffers with post-hysteresis
+    // isolated-speck suppression (>= 1 active 8-neighbor required for lethal).
+    std::fill(terrain_grid_buf_.begin(), terrain_grid_buf_.end(), -1);
+    ground_pts_buf_.clear();
+    obs_pts_buf_.clear();
+    overhead_pts_buf_.clear();
+    debug_pts_buf_.clear();
+
+    for (int ix = 0; ix < nx_; ++ix) {
+      const int gx = origin_gx_ + ix;
+      const int wx_idx = wrapCoord(gx, nx_);
+      const double cell_wx = (static_cast<double>(gx) + 0.5) * resolution_;
+      const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+      const size_t ring_row_off = static_cast<size_t>(wx_idx) * ny_sz;
+
+      for (int iy = 0; iy < ny_; ++iy) {
+        const int gy = origin_gy_ + iy;
+        const int wy_idx = wrapCoord(gy, ny_);
+        const double cell_wy = (static_cast<double>(gy) + 0.5) * resolution_;
+        const size_t c_idx = row_off + static_cast<size_t>(iy);
+        const size_t r_cidx = ring_row_off + static_cast<size_t>(wy_idx);
+
+        bool confirmed_lethal = (active_obs_grid_[c_idx] != 0);
+        if (confirmed_lethal) {
+          // Post-hysteresis 8-neighbor isolated-speck check
+          bool has_active_nbr = false;
+          for (int dx = -1; dx <= 1 && !has_active_nbr; ++dx) {
+            const int nix = ix + dx;
+            if (nix < 0 || nix >= nx_) {
+              continue;
+            }
+            const size_t nrow = static_cast<size_t>(nix) * ny_sz;
+            for (int dy = -1; dy <= 1; ++dy) {
+              if (dx == 0 && dy == 0) {
+                continue;
+              }
+              const int niy = iy + dy;
+              if (niy < 0 || niy >= ny_) {
+                continue;
+              }
+              if (active_obs_grid_[nrow + static_cast<size_t>(niy)] != 0) {
+                has_active_nbr = true;
+                break;
+              }
+            }
+          }
+          if (!has_active_nbr) {
+            confirmed_lethal = false;
+          }
+        }
+
+        const ColInfo &ci = cols_[c_idx];
+        const bool confirmed_overhead =
+            (!confirmed_lethal && ov_active_[r_cidx] != 0);
+
+        SemanticType vis_sem = SemanticType::UNKNOWN;
+        float z_vis = static_cast<float>(r_z + 0.03);
+
+        if (confirmed_lethal) {
+          // ROS OccupancyGrid row-major layout: data[iy * width + ix]
+          terrain_grid_buf_[static_cast<size_t>(iy) * static_cast<size_t>(nx_) +
+                            static_cast<size_t>(ix)] = 100;
+          const double oz = static_cast<double>(obs_z_[r_cidx]);
+          obs_pts_buf_.emplace_back(cell_wx, cell_wy, oz);
+
+          const SemanticType latched =
+              static_cast<SemanticType>(obs_sem_[r_cidx]);
+          vis_sem = (latched == SemanticType::BODY_OBSTACLE ||
+                     latched == SemanticType::DROP_OFF ||
+                     latched == SemanticType::STEEP_SLOPE)
+                        ? latched
+                        : SemanticType::BODY_OBSTACLE;
+          z_vis = static_cast<float>(oz + 0.03);
+        } else if (confirmed_overhead) {
+          const double ovz = static_cast<double>(ov_z_[r_cidx]);
+          if (pub_overhead) {
+            overhead_pts_buf_.emplace_back(cell_wx, cell_wy, ovz);
+          }
+          if (ci.valid && ci.has_surface && pub_ground) {
+            ground_pts_buf_.emplace_back(ci.wx, ci.wy, ci.z_surf);
+          }
+          vis_sem = SemanticType::TUNNEL_OVERHEAD;
+          z_vis = static_cast<float>(ovz);
+        } else if (ci.valid && ci.has_surface) {
+          if (pub_ground) {
+            ground_pts_buf_.emplace_back(ci.wx, ci.wy, ci.z_surf);
+          }
+          vis_sem = SemanticType::SURFACE;
+          z_vis = static_cast<float>(ci.z_surf + 0.03);
+        }
+
+        if (pub_debug && vis_sem != SemanticType::UNKNOWN) {
+          uint8_t r = 0, g = 0, b = 0;
+          switch (vis_sem) {
+          case SemanticType::SURFACE:
+            r = 40;
+            g = 220;
+            b = 40;
+            break;
+          case SemanticType::BODY_OBSTACLE:
+            r = 240;
+            g = 40;
+            b = 40;
+            break;
+          case SemanticType::STEEP_SLOPE:
+            r = 255;
+            g = 90;
+            b = 0;
+            break;
+          case SemanticType::TUNNEL_OVERHEAD:
+            r = 40;
+            g = 140;
+            b = 255;
+            break;
+          case SemanticType::DROP_OFF:
+            r = 255;
+            g = 220;
+            b = 0;
+            break;
+          default:
+            break;
+          }
+          const uint32_t rgb_u32 = (static_cast<uint32_t>(r) << 16) |
+                                   (static_cast<uint32_t>(g) << 8) |
+                                   static_cast<uint32_t>(b);
+          float rgb_f;
+          std::memcpy(&rgb_f, &rgb_u32, sizeof(float));
+          debug_pts_buf_.push_back({static_cast<float>(cell_wx),
+                                    static_cast<float>(cell_wy), z_vis, rgb_f});
+        }
+      }
+    }
+
+    // O(1) swap out of locked buffers before serialization & publish
+    terrain_grid_out.swap(terrain_grid_buf_);
+    ground_pts_out.swap(ground_pts_buf_);
+    obs_pts_out.swap(obs_pts_buf_);
+    overhead_pts_out.swap(overhead_pts_buf_);
+    debug_pts_out.swap(debug_pts_buf_);
+    // Restore terrain_grid_buf_ size for next frame
+    terrain_grid_buf_.resize(total_cols, -1);
+  } // mutex_ released here!
+
+  // 1. Publish atomic OccupancyGrid for RogTerrainLayer
+  nav_msgs::msg::OccupancyGrid grid_msg;
+  grid_msg.header.frame_id = odom_frame_;
+  grid_msg.header.stamp = stamp;
+  grid_msg.info.map_load_time = stamp;
+  grid_msg.info.resolution = static_cast<float>(resolution_);
+  grid_msg.info.width = static_cast<uint32_t>(nx_);
+  grid_msg.info.height = static_cast<uint32_t>(ny_);
+  grid_msg.info.origin.position.x = grid_origin_x;
+  grid_msg.info.origin.position.y = grid_origin_y;
+  grid_msg.info.origin.position.z = r_z;
+  grid_msg.info.origin.orientation.w = 1.0;
+  grid_msg.data = std::move(terrain_grid_out);
+  terrain_grid_pub_->publish(grid_msg);
+
+  // 2. Publish obstacle_points (for slam:=True & diagnostics)
+  sensor_msgs::msg::PointCloud2 o_msg;
+  fillXYZCloud(obs_pts_out, odom_frame_, stamp, o_msg);
   obstacle_pub_->publish(o_msg);
-  overhead_pub_->publish(ov_msg);
+
+  // 3. Publish optional debug/ground/overhead clouds only when subscribed
+  if (pub_debug) {
+    sensor_msgs::msg::PointCloud2 dbg_msg;
+    dbg_msg.header.frame_id = odom_frame_;
+    dbg_msg.header.stamp = stamp;
+    dbg_msg.height = 1;
+    dbg_msg.width = static_cast<uint32_t>(debug_pts_out.size());
+    dbg_msg.is_dense = true;
+    sensor_msgs::PointCloud2Modifier dbg_mod(dbg_msg);
+    dbg_mod.setPointCloud2Fields(4, "x", 1,
+                                 sensor_msgs::msg::PointField::FLOAT32, "y", 1,
+                                 sensor_msgs::msg::PointField::FLOAT32, "z", 1,
+                                 sensor_msgs::msg::PointField::FLOAT32, "rgb",
+                                 1, sensor_msgs::msg::PointField::FLOAT32);
+    dbg_mod.resize(debug_pts_out.size());
+    sensor_msgs::PointCloud2Iterator<float> dx(dbg_msg, "x"), dy(dbg_msg, "y"),
+        dz(dbg_msg, "z"), drgb(dbg_msg, "rgb");
+    for (const auto &pt : debug_pts_out) {
+      *dx = pt[0];
+      *dy = pt[1];
+      *dz = pt[2];
+      *drgb = pt[3];
+      ++dx;
+      ++dy;
+      ++dz;
+      ++drgb;
+    }
+    layer_type_pub_->publish(dbg_msg);
+  }
+
+  if (pub_ground) {
+    sensor_msgs::msg::PointCloud2 g_msg;
+    fillXYZCloud(ground_pts_out, odom_frame_, stamp, g_msg);
+    ground_pub_->publish(g_msg);
+  }
+
+  if (pub_overhead) {
+    sensor_msgs::msg::PointCloud2 ov_msg;
+    fillXYZCloud(overhead_pts_out, odom_frame_, stamp, ov_msg);
+    overhead_pub_->publish(ov_msg);
+  }
 }
 
 } // namespace rog_terrain_perception

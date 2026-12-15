@@ -2,35 +2,27 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 #include "pluginlib/class_list_macros.hpp"
-#include "sensor_msgs/point_cloud2_iterator.hpp"
+#include "tf2/LinearMath/Matrix3x3.h"
 #include "tf2/LinearMath/Transform.h"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 namespace nav2_rog_terrain_costmap_plugin {
 
 namespace {
-inline WorldKey packXY(int32_t xi, int32_t yi) {
-  return (static_cast<uint64_t>(static_cast<uint32_t>(xi)) << 32) |
-         static_cast<uint64_t>(static_cast<uint32_t>(yi));
-}
-
-inline int32_t unpackX(WorldKey k) { return static_cast<int32_t>(k >> 32); }
-
-inline int32_t unpackY(WorldKey k) {
-  return static_cast<int32_t>(k & 0xffffffffULL);
+inline unsigned char mapOccupancyToCost(int8_t val) {
+  if (val >= 100) {
+    return nav2_costmap_2d::LETHAL_OBSTACLE;
+  }
+  const int scaled = (static_cast<int>(val) * 252) / 99;
+  return static_cast<unsigned char>(std::clamp(scaled, 1, 252));
 }
 } // namespace
 
 RogTerrainLayer::RogTerrainLayer() = default;
 
-RogTerrainLayer::~RogTerrainLayer() {
-  ground_sub_.reset();
-  obstacle_sub_.reset();
-  overhead_sub_.reset();
-}
+RogTerrainLayer::~RogTerrainLayer() { grid_sub_.reset(); }
 
 void RogTerrainLayer::onInitialize() {
   auto node = node_.lock();
@@ -38,269 +30,399 @@ void RogTerrainLayer::onInitialize() {
     throw std::runtime_error("RogTerrainLayer: node expired");
   }
 
-  declareParameter("ground_points_topic", rclcpp::ParameterValue(std::string(
-                                              "rog_terrain/ground_points")));
-  declareParameter(
-      "obstacle_points_topic",
-      rclcpp::ParameterValue(std::string("rog_terrain/obstacle_points")));
-  declareParameter(
-      "overhead_points_topic",
-      rclcpp::ParameterValue(std::string("rog_terrain/overhead_points")));
-  declareParameter("tf_timeout", rclcpp::ParameterValue(0.1));
-  declareParameter("max_data_range", rclcpp::ParameterValue(12.0));
-  declareParameter("hit_inc", rclcpp::ParameterValue(5.0));
-  declareParameter("decay_rate", rclcpp::ParameterValue(0.75));
-  declareParameter("occ_thresh", rclcpp::ParameterValue(3.0));
-  declareParameter("max_score", rclcpp::ParameterValue(20.0));
+  declareParameter("enabled", rclcpp::ParameterValue(true));
+  declareParameter("terrain_grid_topic", rclcpp::ParameterValue(std::string(
+                                             "rog_terrain/terrain_grid")));
+  declareParameter("transform_tolerance", rclcpp::ParameterValue(0.25));
+  declareParameter("max_data_range", rclcpp::ParameterValue(6.0));
+  declareParameter("observation_timeout", rclcpp::ParameterValue(2.0));
   declareParameter("footprint_clearing_enabled", rclcpp::ParameterValue(true));
 
-  node->get_parameter(name_ + ".ground_points_topic", ground_topic_);
-  node->get_parameter(name_ + ".obstacle_points_topic", obstacle_topic_);
-  node->get_parameter(name_ + ".overhead_points_topic", overhead_topic_);
-  node->get_parameter(name_ + ".tf_timeout", tf_timeout_);
+  node->get_parameter(name_ + ".enabled", enabled_);
+  node->get_parameter(name_ + ".terrain_grid_topic", terrain_grid_topic_);
+  node->get_parameter(name_ + ".transform_tolerance", transform_tolerance_);
   node->get_parameter(name_ + ".max_data_range", max_data_range_);
-
-  double tmp = 0.0;
-  node->get_parameter(name_ + ".hit_inc", tmp);
-  hit_inc_ = static_cast<float>(tmp);
-  node->get_parameter(name_ + ".decay_rate", tmp);
-  decay_rate_ = static_cast<float>(tmp);
-  node->get_parameter(name_ + ".occ_thresh", tmp);
-  occ_thresh_ = static_cast<float>(tmp);
-  node->get_parameter(name_ + ".max_score", tmp);
-  max_score_ = static_cast<float>(tmp);
+  node->get_parameter(name_ + ".observation_timeout", observation_timeout_);
   node->get_parameter(name_ + ".footprint_clearing_enabled",
                       footprint_clearing_enabled_);
 
   global_frame_ = layered_costmap_->getGlobalFrameID();
-  tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node->get_clock());
-  tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  default_value_ = nav2_costmap_2d::NO_INFORMATION;
 
   matchSize();
-  enabled_ = true;
   current_ = true;
 
   RCLCPP_INFO(node->get_logger(),
-              "RogTerrainLayer (Costmap Adapter) initialized: global=%s "
-              "ground=%s obstacle=%s overhead=%s",
-              global_frame_.c_str(), ground_topic_.c_str(),
-              obstacle_topic_.c_str(), overhead_topic_.c_str());
+              "RogTerrainLayer (Atomic OccupancyGrid Mirror) initialized: "
+              "enabled=%d global=%s topic=%s max_range=%.2f tf_tol=%.2fs "
+              "timeout=%.2fs",
+              static_cast<int>(enabled_), global_frame_.c_str(),
+              terrain_grid_topic_.c_str(), max_data_range_,
+              transform_tolerance_, observation_timeout_);
 }
 
 void RogTerrainLayer::activate() {
   auto node = node_.lock();
-  if (!node)
+  if (!node) {
     return;
+  }
 
-  ground_sub_ = node->create_subscription<sensor_msgs::msg::PointCloud2>(
-      ground_topic_, rclcpp::SensorDataQoS(),
-      std::bind(&RogTerrainLayer::groundCallback, this, std::placeholders::_1));
-  obstacle_sub_ = node->create_subscription<sensor_msgs::msg::PointCloud2>(
-      obstacle_topic_, rclcpp::SensorDataQoS(),
-      std::bind(&RogTerrainLayer::obstacleCallback, this,
-                std::placeholders::_1));
-  overhead_sub_ = node->create_subscription<sensor_msgs::msg::PointCloud2>(
-      overhead_topic_, rclcpp::SensorDataQoS(),
-      std::bind(&RogTerrainLayer::overheadCallback, this,
-                std::placeholders::_1));
+  reset();
+
+  rclcpp::SubscriptionOptions sub_opts;
+  sub_opts.callback_group = callback_group_;
+  grid_sub_ = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      terrain_grid_topic_, rclcpp::QoS(1).reliable(),
+      std::bind(&RogTerrainLayer::gridCallback, this, std::placeholders::_1),
+      sub_opts);
 }
 
-void RogTerrainLayer::deactivate() {
-  ground_sub_.reset();
-  obstacle_sub_.reset();
-  overhead_sub_.reset();
+void RogTerrainLayer::deactivate() { grid_sub_.reset(); }
+
+void RogTerrainLayer::matchSize() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  CostmapLayer::matchSize();
+  active_indices_.clear();
+  last_applied_grid_.reset();
+}
+
+void RogTerrainLayer::updateOrigin(double new_origin_x, double new_origin_y) {
+  Costmap2D::updateOrigin(new_origin_x, new_origin_y);
+
+  active_indices_.clear();
+  const size_t total = static_cast<size_t>(size_x_) * size_y_;
+  for (size_t idx = 0; idx < total; ++idx) {
+    if (costmap_[idx] != nav2_costmap_2d::NO_INFORMATION) {
+      active_indices_.push_back(static_cast<uint32_t>(idx));
+    }
+  }
 }
 
 void RogTerrainLayer::reset() {
   std::lock_guard<std::mutex> lock(mutex_);
-  cells_.clear();
+  const size_t total = static_cast<size_t>(size_x_) * size_y_;
+  for (const uint32_t idx : active_indices_) {
+    if (idx < total) {
+      unsigned int mx, my;
+      indexToCells(idx, mx, my);
+      double wx, wy;
+      mapToWorld(mx, my, wx, wy);
+      addExtraBounds(wx, wy, wx, wy);
+      costmap_[idx] = nav2_costmap_2d::NO_INFORMATION;
+    }
+  }
+  active_indices_.clear();
+  latest_grid_.reset();
+  last_applied_grid_.reset();
+  last_msg_time_ns_ = -1;
   current_ = true;
 }
 
-void RogTerrainLayer::groundCallback(
-    const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-  ingestCloud(msg, 0);
+void RogTerrainLayer::clearArea(int start_x, int start_y, int end_x, int end_y,
+                                bool invert) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const size_t total = static_cast<size_t>(size_x_) * size_y_;
+  size_t write = 0;
+  for (size_t k = 0; k < active_indices_.size(); ++k) {
+    const uint32_t idx = active_indices_[k];
+    if (idx >= total) {
+      continue;
+    }
+    unsigned int mx, my;
+    indexToCells(idx, mx, my);
+    const int imx = static_cast<int>(mx);
+    const int imy = static_cast<int>(my);
+    const bool in_box =
+        (imx >= start_x && imx < end_x && imy >= start_y && imy < end_y);
+    const bool should_clear = invert ? !in_box : in_box;
+    if (should_clear) {
+      costmap_[idx] = nav2_costmap_2d::NO_INFORMATION;
+      double wx, wy;
+      mapToWorld(mx, my, wx, wy);
+      addExtraBounds(wx, wy, wx, wy);
+    } else {
+      active_indices_[write++] = idx;
+    }
+  }
+  active_indices_.resize(write);
 }
 
-void RogTerrainLayer::obstacleCallback(
-    const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-  ingestCloud(msg, 1);
-}
-
-void RogTerrainLayer::overheadCallback(
-    const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-  ingestCloud(msg, 2);
-}
-
-void RogTerrainLayer::ingestCloud(
-    const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, int kind) {
-  if (!msg || msg->data.empty() || msg->point_step == 0) {
+void RogTerrainLayer::gridCallback(
+    const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
+  if (!enabled_ || !msg) {
     return;
   }
 
-  tf2::Transform tf_to_global;
-  tf_to_global.setIdentity();
-  if (msg->header.frame_id != global_frame_) {
-    try {
-      auto tf_msg = tf_buffer_->lookupTransform(
-          global_frame_, msg->header.frame_id, msg->header.stamp,
-          tf2::durationFromSec(tf_timeout_));
-      tf2::fromMsg(tf_msg.transform, tf_to_global);
-    } catch (const tf2::TransformException &) {
-      try {
-        auto tf_msg = tf_buffer_->lookupTransform(
-            global_frame_, msg->header.frame_id, tf2::TimePointZero);
-        tf2::fromMsg(tf_msg.transform, tf_to_global);
-      } catch (const tf2::TransformException &) {
-        return;
+  const int64_t now_ns = clock_->now().nanoseconds();
+  std::lock_guard<std::mutex> lock(mutex_);
+  latest_grid_ = msg;
+  last_msg_time_ns_ = now_ns;
+}
+
+void RogTerrainLayer::clearActiveCells(double *min_x, double *min_y,
+                                       double *max_x, double *max_y) {
+  const size_t total = static_cast<size_t>(size_x_) * size_y_;
+  for (const uint32_t idx : active_indices_) {
+    if (idx < total) {
+      if (costmap_[idx] != nav2_costmap_2d::NO_INFORMATION) {
+        costmap_[idx] = nav2_costmap_2d::NO_INFORMATION;
+        unsigned int mx, my;
+        indexToCells(idx, mx, my);
+        double wx, wy;
+        mapToWorld(mx, my, wx, wy);
+        touch(wx, wy, min_x, min_y, max_x, max_y);
       }
     }
   }
-
-  const double res = getResolution();
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  sensor_msgs::PointCloud2ConstIterator<float> ix(*msg, "x"), iy(*msg, "y"),
-      iz(*msg, "z");
-  for (; ix != ix.end(); ++ix, ++iy, ++iz) {
-    if (!std::isfinite(*ix) || !std::isfinite(*iy) || !std::isfinite(*iz))
-      continue;
-    const tf2::Vector3 gp = tf_to_global(tf2::Vector3(*ix, *iy, *iz));
-    const int32_t xi = static_cast<int32_t>(std::floor(gp.x() / res));
-    const int32_t yi = static_cast<int32_t>(std::floor(gp.y() / res));
-    auto &cell = cells_[packXY(xi, yi)];
-    if (kind == 0) {
-      cell.ground_score = std::min(max_score_, cell.ground_score + hit_inc_);
-    } else if (kind == 1) {
-      cell.obstacle_score =
-          std::min(max_score_, cell.obstacle_score + hit_inc_);
-    } else {
-      cell.overhead_score =
-          std::min(max_score_, cell.overhead_score + hit_inc_);
-    }
-  }
-  has_new_data_ = true;
+  active_indices_.clear();
 }
 
 void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
                                    double robot_yaw, double *min_x,
                                    double *min_y, double *max_x,
                                    double *max_y) {
-  std::lock_guard<std::mutex> lock(mutex_);
-
-  if (footprint_clearing_enabled_) {
-    nav2_costmap_2d::transformFootprint(robot_x, robot_y, robot_yaw,
-                                        getFootprint(), transformed_footprint_);
-    for (const auto &pt : transformed_footprint_) {
-      touch(pt.x, pt.y, min_x, min_y, max_x, max_y);
-    }
+  if (!enabled_) {
+    return;
   }
 
-  const double res = getResolution();
-  const double max_range_sq = max_data_range_ * max_data_range_;
-  const bool decay_now = has_new_data_;
-  has_new_data_ = false;
+  nav_msgs::msg::OccupancyGrid::ConstSharedPtr grid;
+  int64_t msg_time_ns = -1;
+  bool force_restamp = false;
 
-  const nav2_costmap_2d::Costmap2D *master = layered_costmap_->getCostmap();
-  const double win_ox = master->getOriginX();
-  const double win_oy = master->getOriginY();
-  const double win_mx = win_ox + master->getSizeInMetersX();
-  const double win_my = win_oy + master->getSizeInMetersY();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
 
-  double lmin_x = std::numeric_limits<double>::max();
-  double lmin_y = std::numeric_limits<double>::max();
-  double lmax_x = std::numeric_limits<double>::lowest();
-  double lmax_y = std::numeric_limits<double>::lowest();
-  auto expand = [&](double x, double y) {
-    lmin_x = std::min(lmin_x, x);
-    lmax_x = std::max(lmax_x, x);
-    lmin_y = std::min(lmin_y, y);
-    lmax_y = std::max(lmax_y, y);
-  };
+    // Include any bounds queued by clearArea() / reset().
+    useExtraBounds(min_x, min_y, max_x, max_y);
 
-  for (auto it = cells_.begin(); it != cells_.end();) {
-    auto &cell = it->second;
-    const double wx = (static_cast<double>(unpackX(it->first)) + 0.5) * res;
-    const double wy = (static_cast<double>(unpackY(it->first)) + 0.5) * res;
-
-    const double dx = wx - robot_x;
-    const double dy = wy - robot_y;
-    if ((max_data_range_ > 0.0 && dx * dx + dy * dy > max_range_sq) ||
-        wx < win_ox || wx > win_mx || wy < win_oy || wy > win_my) {
-      expand(wx, wy);
-      it = cells_.erase(it);
-      continue;
-    }
-
-    if (decay_now) {
-      cell.ground_score *= decay_rate_;
-      cell.obstacle_score *= decay_rate_;
-      cell.overhead_score *= decay_rate_;
-      if (cell.ground_score < 0.05f && cell.obstacle_score < 0.05f &&
-          cell.overhead_score < 0.05f) {
-        expand(wx, wy);
-        it = cells_.erase(it);
-        continue;
+    // Sync rolling-window origin with master grid.
+    if (layered_costmap_->isRolling()) {
+      const auto *master = layered_costmap_->getCostmap();
+      const double new_ox = master->getOriginX();
+      const double new_oy = master->getOriginY();
+      if (std::abs(new_ox - origin_x_) > 1e-6 ||
+          std::abs(new_oy - origin_y_) > 1e-6) {
+        updateOrigin(new_ox, new_oy);
+        touch(origin_x_, origin_y_, min_x, min_y, max_x, max_y);
+        touch(origin_x_ + getSizeInMetersX(), origin_y_ + getSizeInMetersY(),
+              min_x, min_y, max_x, max_y);
+        force_restamp = true;
       }
     }
 
-    if (cell.obstacle_score >= occ_thresh_ &&
-        cell.obstacle_score >= cell.overhead_score) {
-      cell.computed_cost = nav2_costmap_2d::LETHAL_OBSTACLE;
-      cell.is_overhead_free = false;
-    } else if (cell.overhead_score >= occ_thresh_) {
-      cell.computed_cost = nav2_costmap_2d::FREE_SPACE;
-      cell.is_overhead_free = true;
-    } else {
-      cell.computed_cost = nav2_costmap_2d::FREE_SPACE;
-      cell.is_overhead_free = false;
-    }
-
-    expand(wx, wy);
-    ++it;
+    grid = latest_grid_;
+    msg_time_ns = last_msg_time_ns_;
   }
 
-  if (lmin_x <= lmax_x) {
-    *min_x = std::min(*min_x, lmin_x);
-    *min_y = std::min(*min_y, lmin_y);
-    *max_x = std::max(*max_x, lmax_x);
-    *max_y = std::max(*max_y, lmax_y);
+  // Check observation_timeout_ freshness against node clock.
+  const int64_t now_ns = clock_->now().nanoseconds();
+  const bool stale = (observation_timeout_ > 0.0 && msg_time_ns >= 0 &&
+                      (now_ns - msg_time_ns) >
+                          static_cast<int64_t>(observation_timeout_ * 1e9));
+
+  if (!grid || stale) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_indices_.empty()) {
+      clearActiveCells(min_x, min_y, max_x, max_y);
+    }
+    last_applied_grid_.reset();
+    current_ = !stale;
+    return;
+  }
+
+  current_ = true;
+
+  // Check whether we need to re-stamp (new snapshot arrived or rolling window
+  // shifted).
+  bool need_stamp = force_restamp;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (grid != last_applied_grid_) {
+      need_stamp = true;
+    }
+  }
+
+  if (need_stamp) {
+    // Resolve single rigid transform grid_frame -> global_frame outside mutex_.
+    tf2::Transform tf_to_global;
+    tf_to_global.setIdentity();
+    bool tf_ok = true;
+
+    if (grid->header.frame_id != global_frame_) {
+      if (!tf_) {
+        tf_ok = false;
+      } else {
+        try {
+          auto tf_msg = tf_->lookupTransform(
+              global_frame_, grid->header.frame_id, grid->header.stamp,
+              tf2::durationFromSec(0.0));
+          tf2::fromMsg(tf_msg.transform, tf_to_global);
+        } catch (const tf2::TransformException &) {
+          try {
+            auto tf_msg = tf_->lookupTransform(
+                global_frame_, grid->header.frame_id, tf2::TimePointZero);
+            const int64_t tf_ns =
+                rclcpp::Time(tf_msg.header.stamp).nanoseconds();
+            const int64_t grid_ns =
+                rclcpp::Time(grid->header.stamp).nanoseconds();
+            const double dt =
+                std::abs(static_cast<double>(tf_ns - grid_ns)) * 1e-9;
+            // Allow static transforms (tf_ns == 0) or latest TF within
+            // transform_tolerance_ of grid stamp.
+            if (tf_ns == 0 || grid_ns == 0 || dt <= transform_tolerance_) {
+              tf2::fromMsg(tf_msg.transform, tf_to_global);
+            } else {
+              tf_ok = false;
+              RCLCPP_WARN_THROTTLE(
+                  logger_, *clock_, 2000,
+                  "RogTerrainLayer: TF %s -> %s skew %.3fs > tolerance %.3fs; "
+                  "keeping previous snapshot",
+                  grid->header.frame_id.c_str(), global_frame_.c_str(), dt,
+                  transform_tolerance_);
+            }
+          } catch (const tf2::TransformException &ex) {
+            tf_ok = false;
+            RCLCPP_WARN_THROTTLE(
+                logger_, *clock_, 2000,
+                "RogTerrainLayer: TF lookup %s -> %s failed: %s",
+                grid->header.frame_id.c_str(), global_frame_.c_str(),
+                ex.what());
+          }
+        }
+      }
+    }
+
+    if (tf_ok) {
+      tf2::Transform grid_origin_tf;
+      tf2::fromMsg(grid->info.origin, grid_origin_tf);
+      const tf2::Transform total_tf = tf_to_global * grid_origin_tf;
+
+      const tf2::Vector3 origin_w = total_tf.getOrigin();
+      const tf2::Matrix3x3 rot(total_tf.getRotation());
+      const double gres = static_cast<double>(grid->info.resolution);
+      const double step_xx = rot[0][0] * gres;
+      const double step_yx = rot[1][0] * gres;
+      const double step_xy = rot[0][1] * gres;
+      const double step_yy = rot[1][1] * gres;
+
+      const unsigned int gw = grid->info.width;
+      const unsigned int gh = grid->info.height;
+      const auto &gdata = grid->data;
+      const double max_range_sq = max_data_range_ * max_data_range_;
+
+      std::lock_guard<std::mutex> lock(mutex_);
+      // Atomically clear previous snapshot cells back to NO_INFORMATION.
+      clearActiveCells(min_x, min_y, max_x, max_y);
+
+      const size_t total = static_cast<size_t>(size_x_) * size_y_;
+      if (total > 0 && gdata.size() == static_cast<size_t>(gw) * gh) {
+        const double half_xx = 0.5 * step_xx;
+        const double half_yx = 0.5 * step_yx;
+        const double half_xy = 0.5 * step_xy;
+        const double half_yy = 0.5 * step_yy;
+
+        for (unsigned int gy = 0; gy < gh; ++gy) {
+          const size_t row_off = static_cast<size_t>(gy) * gw;
+          const double row_wx = origin_w.x() +
+                                static_cast<double>(gy) * step_xy + half_xy +
+                                half_xx;
+          const double row_wy = origin_w.y() +
+                                static_cast<double>(gy) * step_yy + half_yy +
+                                half_yx;
+
+          for (unsigned int gx = 0; gx < gw; ++gx) {
+            const int8_t val = gdata[row_off + gx];
+            if (val <= 0) {
+              continue;
+            }
+
+            const double wx = row_wx + static_cast<double>(gx) * step_xx;
+            const double wy = row_wy + static_cast<double>(gx) * step_yx;
+
+            if (max_data_range_ > 0.0) {
+              const double dx = wx - robot_x;
+              const double dy = wy - robot_y;
+              if (dx * dx + dy * dy > max_range_sq) {
+                continue;
+              }
+            }
+
+            unsigned int mx, my;
+            if (!worldToMap(wx, wy, mx, my)) {
+              continue;
+            }
+
+            const uint32_t idx = getIndex(mx, my);
+            const unsigned char mapped = mapOccupancyToCost(val);
+            const unsigned char prev = costmap_[idx];
+            if (prev == nav2_costmap_2d::NO_INFORMATION) {
+              costmap_[idx] = mapped;
+              active_indices_.push_back(idx);
+              double cw_x, cw_y;
+              mapToWorld(mx, my, cw_x, cw_y);
+              touch(cw_x, cw_y, min_x, min_y, max_x, max_y);
+            } else if (mapped > prev) {
+              costmap_[idx] = mapped;
+            }
+          }
+        }
+      }
+
+      last_applied_grid_ = grid;
+    }
+  }
+
+  // Clear robot footprint ONLY on this layer (NO_INFORMATION), never on
+  // master_grid, so static_layer obstacles are never erased.
+  if (footprint_clearing_enabled_) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const size_t total = static_cast<size_t>(size_x_) * size_y_;
+    if (total > 0 && !active_indices_.empty()) {
+      nav2_costmap_2d::transformFootprint(
+          robot_x, robot_y, robot_yaw, getFootprint(), transformed_footprint_);
+      std::vector<nav2_costmap_2d::MapLocation> map_polygon;
+      map_polygon.reserve(transformed_footprint_.size());
+      for (const auto &pt : transformed_footprint_) {
+        int mx_i, my_i;
+        worldToMapEnforceBounds(pt.x, pt.y, mx_i, my_i);
+        map_polygon.push_back(
+            {static_cast<unsigned int>(mx_i), static_cast<unsigned int>(my_i)});
+      }
+      std::vector<nav2_costmap_2d::MapLocation> polygon_cells;
+      convexFillCells(map_polygon, polygon_cells);
+      bool cleared_any = false;
+      for (const auto &cell : polygon_cells) {
+        const uint32_t idx = getIndex(cell.x, cell.y);
+        if (idx < total && costmap_[idx] != nav2_costmap_2d::NO_INFORMATION) {
+          costmap_[idx] = nav2_costmap_2d::NO_INFORMATION;
+          cleared_any = true;
+          double wx, wy;
+          mapToWorld(cell.x, cell.y, wx, wy);
+          touch(wx, wy, min_x, min_y, max_x, max_y);
+        }
+      }
+      if (cleared_any) {
+        size_t write = 0;
+        for (size_t k = 0; k < active_indices_.size(); ++k) {
+          const uint32_t idx = active_indices_[k];
+          if (idx < total && costmap_[idx] != nav2_costmap_2d::NO_INFORMATION) {
+            active_indices_[write++] = idx;
+          }
+        }
+        active_indices_.resize(write);
+      }
+    }
   }
 }
 
 void RogTerrainLayer::updateCosts(nav2_costmap_2d::Costmap2D &master_grid,
                                   int min_i, int min_j, int max_i, int max_j) {
+  if (!enabled_) {
+    return;
+  }
+
   std::lock_guard<std::mutex> lock(mutex_);
-  unsigned char *master_array = master_grid.getCharMap();
-  const unsigned int size_x = master_grid.getSizeInCellsX();
-  const double res = getResolution();
-
-  for (int j = min_j; j < max_j; ++j) {
-    for (int i = min_i; i < max_i; ++i) {
-      double wx, wy;
-      master_grid.mapToWorld(static_cast<unsigned int>(i),
-                             static_cast<unsigned int>(j), wx, wy);
-      const int32_t xi = static_cast<int32_t>(std::floor(wx / res));
-      const int32_t yi = static_cast<int32_t>(std::floor(wy / res));
-      auto it = cells_.find(packXY(xi, yi));
-      if (it == cells_.end())
-        continue;
-
-      const unsigned char prev = master_array[j * size_x + i];
-      const unsigned char next = it->second.computed_cost;
-      if (prev == nav2_costmap_2d::NO_INFORMATION ||
-          next == nav2_costmap_2d::LETHAL_OBSTACLE ||
-          (next == nav2_costmap_2d::FREE_SPACE &&
-           it->second.is_overhead_free)) {
-        master_array[j * size_x + i] = next;
-      }
-    }
-  }
-
-  if (footprint_clearing_enabled_ && !transformed_footprint_.empty()) {
-    master_grid.setConvexPolygonCost(transformed_footprint_,
-                                     nav2_costmap_2d::FREE_SPACE);
-  }
+  updateWithMax(master_grid, min_i, min_j, max_i, max_j);
 }
 
 } // namespace nav2_rog_terrain_costmap_plugin
