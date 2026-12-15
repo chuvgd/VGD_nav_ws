@@ -58,8 +58,10 @@ private:
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr latest_grid_;
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr last_applied_grid_;
 
-  // Last grid reception timestamp (ns) for observation_timeout_ freshness.
+  // Last grid reception and successful application timestamps (ns) for
+  // observation_timeout_ freshness (prevents frozen snapshots under TF skew).
   int64_t last_msg_time_ns_{-1};
+  int64_t last_applied_ns_{-1};
 
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr grid_sub_;
   std::mutex mutex_;

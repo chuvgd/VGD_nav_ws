@@ -72,7 +72,7 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   robot_frame_ =
       declare_parameter<std::string>("robot_frame", "base_footprint");
   tf_timeout_ = declare_parameter<double>("tf_timeout", 0.1);
-  publish_rate_ = declare_parameter<double>("publish_rate", 10.0);
+  publish_rate_ = declare_parameter<double>("publish_rate", 25.0);
 
   resolution_ = std::max(0.02, declare_parameter<double>("resolution", 0.05));
   inv_resolution_ = 1.0 / resolution_;
@@ -89,8 +89,8 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
 
   ground_decay_keep_ = declare_parameter<double>("ground_decay_keep", 6.0);
   ground_decay_clear_ = declare_parameter<double>("ground_decay_clear", 12.0);
-  body_decay_keep_ = declare_parameter<double>("body_decay_keep", 1.2);
-  body_decay_clear_ = declare_parameter<double>("body_decay_clear", 2.0);
+  body_decay_keep_ = declare_parameter<double>("body_decay_keep", 0.7);
+  body_decay_clear_ = declare_parameter<double>("body_decay_clear", 1.3);
 
   enable_angular_clearing_ =
       declare_parameter<bool>("enable_angular_clearing", true);
@@ -1908,12 +1908,12 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
         const bool raw_overhead =
             (!inside_self && sem == SemanticType::TUNNEL_OVERHEAD);
 
-        // Obstacle Schmitt trigger (0..4, latch >=2, clear ==0)
+        // Obstacle Schmitt trigger (0..2, latch >=2, clear ==0)
         if (inside_self) {
           obs_confirm_cnt_[r_cidx] = 0;
           obs_active_[r_cidx] = 0;
         } else if (raw_lethal) {
-          if (obs_confirm_cnt_[r_cidx] < 4) {
+          if (obs_confirm_cnt_[r_cidx] < 2) {
             obs_confirm_cnt_[r_cidx]++;
           }
           if (obs_confirm_cnt_[r_cidx] >= 2) {
@@ -1933,13 +1933,13 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           }
         }
 
-        // Overhead Schmitt trigger (0..4, latch >=2, clear ==0; suppressed
+        // Overhead Schmitt trigger (0..2, latch >=2, clear ==0; suppressed
         // whenever column is an active obstacle or inside self-cylinder).
         if (inside_self || obs_active_[r_cidx] != 0) {
           ov_confirm_cnt_[r_cidx] = 0;
           ov_active_[r_cidx] = 0;
         } else if (raw_overhead) {
-          if (ov_confirm_cnt_[r_cidx] < 4) {
+          if (ov_confirm_cnt_[r_cidx] < 2) {
             ov_confirm_cnt_[r_cidx]++;
           }
           if (ov_confirm_cnt_[r_cidx] >= 2) {

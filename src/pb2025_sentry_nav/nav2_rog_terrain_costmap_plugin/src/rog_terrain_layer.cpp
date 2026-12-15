@@ -115,6 +115,7 @@ void RogTerrainLayer::reset() {
   latest_grid_.reset();
   last_applied_grid_.reset();
   last_msg_time_ns_ = -1;
+  last_applied_ns_ = -1;
   current_ = true;
 }
 
@@ -187,6 +188,7 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
 
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr grid;
   int64_t msg_time_ns = -1;
+  int64_t applied_time_ns = -1;
   bool force_restamp = false;
 
   {
@@ -212,25 +214,33 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
 
     grid = latest_grid_;
     msg_time_ns = last_msg_time_ns_;
+    applied_time_ns = last_applied_ns_;
   }
 
-  // Check observation_timeout_ freshness against node clock.
+  // Check observation_timeout_ freshness against both reception and last
+  // successful application (clears frozen snapshots if TF fails continuously).
   const int64_t now_ns = clock_->now().nanoseconds();
-  const bool stale = (observation_timeout_ > 0.0 && msg_time_ns >= 0 &&
-                      (now_ns - msg_time_ns) >
-                          static_cast<int64_t>(observation_timeout_ * 1e9));
+  const int64_t timeout_ns =
+      static_cast<int64_t>(observation_timeout_ * 1e9);
+  const bool msg_stale = (observation_timeout_ > 0.0 && msg_time_ns >= 0 &&
+                          (now_ns - msg_time_ns) > timeout_ns);
+  const bool apply_stale = (observation_timeout_ > 0.0 &&
+                            applied_time_ns >= 0 &&
+                            (now_ns - applied_time_ns) > timeout_ns);
+  const bool stale = msg_stale || apply_stale;
 
-  if (!grid || stale) {
+  if (!grid || msg_stale) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!active_indices_.empty()) {
       clearActiveCells(min_x, min_y, max_x, max_y);
     }
     last_applied_grid_.reset();
+    last_applied_ns_ = -1;
     current_ = !stale;
     return;
   }
 
-  current_ = true;
+  current_ = !apply_stale;
 
   // Check whether we need to re-stamp (new snapshot arrived or rolling window
   // shifted).
@@ -369,6 +379,16 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
       }
 
       last_applied_grid_ = grid;
+      last_applied_ns_ = now_ns;
+      current_ = true;
+    } else if (apply_stale) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!active_indices_.empty()) {
+        clearActiveCells(min_x, min_y, max_x, max_y);
+      }
+      last_applied_grid_.reset();
+      last_applied_ns_ = -1;
+      current_ = false;
     }
   }
 

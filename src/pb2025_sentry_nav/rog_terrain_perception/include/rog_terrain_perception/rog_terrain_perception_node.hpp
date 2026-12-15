@@ -69,7 +69,7 @@ private:
   std::string sensor_frame_;
   std::string robot_frame_;
   double tf_timeout_{0.1};
-  double publish_rate_{10.0};
+  double publish_rate_{25.0};
 
   double resolution_{0.05};
   double inv_resolution_{20.0};
@@ -87,8 +87,8 @@ private:
   // Split temporal decay (STVL principle): slow for ground, faster for body
   double ground_decay_keep_{6.0};
   double ground_decay_clear_{12.0};
-  double body_decay_keep_{1.2};
-  double body_decay_clear_{2.0};
+  double body_decay_keep_{0.7};
+  double body_decay_clear_{1.3};
 
   // Angular-bin visibility clearing (CMU terrain_analysis clearDyObs)
   bool enable_angular_clearing_{true};
