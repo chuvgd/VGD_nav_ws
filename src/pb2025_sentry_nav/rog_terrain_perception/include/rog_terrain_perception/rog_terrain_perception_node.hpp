@@ -40,6 +40,7 @@ private:
     bool has_upper_body_only{false};
     bool has_overhead{false};
     bool ground_backed_overhead{false};
+    uint8_t body_occ_cnt{0};
     double wx{0.0};
     double wy{0.0};
     double z_low{0.0};
@@ -107,7 +108,7 @@ private:
   double terrain_analysis_max_range_{3.2};
   int min_body_obs_neighbors_{2};
   double max_data_range_{10.0};
-  double self_filter_radius_{0.45};
+  double self_filter_radius_{0.50};
   double self_filter_height_{0.65};
   bool enable_raycasting_{true};
 

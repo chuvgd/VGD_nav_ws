@@ -117,8 +117,8 @@ rog_terrain_perception:
     tf_timeout: 0.1
     publish_rate: 50.0
     resolution: 0.05
-    window_size_x: 10.0
-    window_size_y: 10.0
+    window_size_x: 12.0
+    window_size_y: 12.0
     window_size_z: 3.0
     z_lower_margin: 0.80
     l_hit: 22
@@ -134,7 +134,7 @@ rog_terrain_perception:
     angular_clear_range: 6.0
     angular_clear_margin: 0.25
     angular_clear_min_age: 0.40
-    min_clearance: 0.10
+    min_clearance: 0.12
     robot_height: 0.235
     overhead_max_height: 1.20
     max_slope_deg: 22.0
@@ -143,9 +143,9 @@ rog_terrain_perception:
     drop_slope_tan: 0.45
     drop_lookahead_dist: 0.40
     terrain_analysis_max_range: 3.2
-    min_body_obs_neighbors: 2
+    min_body_obs_neighbors: 1
     max_data_range: 10.0
-    self_filter_radius: 0.45
+    self_filter_radius: 0.50
     self_filter_height: 0.65
     enable_raycasting: true
 
@@ -451,13 +451,14 @@ local_costmap:
         plugin: "nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
         enabled: true
         terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
-        transform_tolerance: 0.50
+        transform_tolerance: 0.25
         max_data_range: 3.5
         observation_timeout: 2.0
         footprint_clearing_enabled: true
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
+        subscribe_to_updates: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 8.0
@@ -479,13 +480,14 @@ global_costmap:
         plugin: "nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
         enabled: true
         terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
-        transform_tolerance: 0.50
-        max_data_range: 10.0
+        transform_tolerance: 0.25
+        max_data_range: 12.0
         observation_timeout: 2.0
         footprint_clearing_enabled: true
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
+        subscribe_to_updates: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 8.0

@@ -241,6 +241,7 @@ void PointCloudToLaserScanNode::cloudCallback(
   }
 
   // Iterate through pointcloud
+  bool has_valid_hit = false;
   for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
        iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"),
        iter_i(*cloud_msg, has_intensity ? "intensity" : "x");
@@ -304,7 +305,11 @@ void PointCloudToLaserScanNode::cloudCallback(
     }
     if (range < scan_msg->ranges[index]) {
       scan_msg->ranges[index] = range;
+      has_valid_hit = true;
     }
+  }
+  if (!has_valid_hit) {
+    return;
   }
   pub_->publish(std::move(scan_msg));
 }

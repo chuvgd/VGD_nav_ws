@@ -110,9 +110,9 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   drop_lookahead_dist_ = declare_parameter<double>("drop_lookahead_dist", 0.40);
   terrain_analysis_max_range_ =
       declare_parameter<double>("terrain_analysis_max_range", 3.2);
-  min_body_obs_neighbors_ = declare_parameter<int>("min_body_obs_neighbors", 2);
+  min_body_obs_neighbors_ = declare_parameter<int>("min_body_obs_neighbors", 1);
   max_data_range_ = declare_parameter<double>("max_data_range", 10.0);
-  self_filter_radius_ = declare_parameter<double>("self_filter_radius", 0.45);
+  self_filter_radius_ = declare_parameter<double>("self_filter_radius", 0.50);
   self_filter_height_ = declare_parameter<double>("self_filter_height", 0.65);
   enable_raycasting_ = declare_parameter<bool>("enable_raycasting", true);
 
@@ -933,6 +933,7 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       cols_[i].has_upper_body_only = false;
       cols_[i].has_overhead = false;
       cols_[i].ground_backed_overhead = false;
+      cols_[i].body_occ_cnt = 0;
       cols_[i].col_last_hit_time = 0.0f;
       cols_[i].occ_mask = 0;
     }
@@ -1162,11 +1163,11 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
     }
 
     // Phase B: Smooth gap interpolation across occluded tunnel floors / scan
-    // gaps (up to 12 cells = 0.60m when column is empty or overhead-only so
-    // ground_z_ carries cleanly under downhill tunnel entrances; 8 cells
-    // otherwise).
-    constexpr uint8_t kMaxGapCellsNormal = 8;
-    constexpr uint8_t kMaxGapCellsTunnel = 12;
+    // gaps (up to 24 cells = 1.20m per side = 2.40m occluded span when column
+    // is empty or overhead-only so ground_z_ carries continuously across the
+    // 12x12m window under far tunnel entrances; 10 cells otherwise).
+    constexpr uint8_t kMaxGapCellsNormal = 10;
+    constexpr uint8_t kMaxGapCellsTunnel = 24;
     q_head = 0;
     while (q_head < bfs_queue_.size()) {
       const int cur = bfs_queue_[q_head++];
@@ -1287,11 +1288,9 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       }
     }
 
-    // Stage 2: Strict column classification against ramp-protected ground_ref
-    // and vertical continuity check ([0.08, 0.155) vs [0.155, robot_height_)).
-    const double eff_min_clearance = std::max(min_clearance_, 0.11);
-    const double lower_body_top =
-        std::min(0.155, std::max(eff_min_clearance, robot_height_ - 0.08));
+    // Stage 2: Clean column classification against local ground-plane normal
+    // (h_perp = (wz - ground_z_smooth_) * n_z).
+    const double eff_min_clearance = min_clearance_;
     const double terrain_max_r_sq =
         terrain_analysis_max_range_ * terrain_analysis_max_range_;
     for (int ix = 0; ix < nx_; ++ix) {
@@ -1307,24 +1306,50 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
 
         const bool has_gref = (ground_valid_[idx] != 0);
         double gz = ci.z_low;
+        double plane_nz = 1.0;
         if (has_gref) {
-          double z_obs_ground = 0.0;
-          if (findLowestNearZ(ci.occ_mask, ground_z_smooth_[idx],
-                              step_height_thresh_, z_obs_ground)) {
-            // Protect lower floor at ramp/tunnel mouth from upslope smoothing
-            // bias shrinking overhead clearance.
-            gz = std::min(z_obs_ground, ground_z_smooth_[idx]);
-          } else {
-            gz = ground_z_smooth_[idx];
+          gz = ground_z_smooth_[idx];
+          // Fast central-difference local ground-plane normal on
+          // ground_z_smooth_ so 14-18 deg ramps project along their true
+          // tangent plane instead of world Z.
+          double gx_s = 0.0;
+          double gy_s = 0.0;
+          if (ix >= 2 && ix + 2 < nx_) {
+            const size_t xp =
+                static_cast<size_t>(ix + 2) * ny_sz + static_cast<size_t>(iy);
+            const size_t xm =
+                static_cast<size_t>(ix - 2) * ny_sz + static_cast<size_t>(iy);
+            if (ground_valid_[xp] && ground_valid_[xm] &&
+                std::abs(ground_z_smooth_[xp] - gz) <=
+                    step_height_thresh_ * 1.5 &&
+                std::abs(ground_z_smooth_[xm] - gz) <=
+                    step_height_thresh_ * 1.5) {
+              gx_s = (ground_z_smooth_[xp] - ground_z_smooth_[xm]) /
+                     (4.0 * resolution_);
+            }
+          }
+          if (iy >= 2 && iy + 2 < ny_) {
+            const size_t yp = row_off + static_cast<size_t>(iy + 2);
+            const size_t ym = row_off + static_cast<size_t>(iy - 2);
+            if (ground_valid_[yp] && ground_valid_[ym] &&
+                std::abs(ground_z_smooth_[yp] - gz) <=
+                    step_height_thresh_ * 1.5 &&
+                std::abs(ground_z_smooth_[ym] - gz) <=
+                    step_height_thresh_ * 1.5) {
+              gy_s = (ground_z_smooth_[yp] - ground_z_smooth_[ym]) /
+                     (4.0 * resolution_);
+            }
+          }
+          const double g_tan_sq = gx_s * gx_s + gy_s * gy_s;
+          if (g_tan_sq > 0.0 &&
+              g_tan_sq < 0.25) { // <= ~26 deg valid ramp slope
+            plane_nz = 1.0 / std::sqrt(1.0 + g_tan_sq);
           }
         }
 
         uint64_t m = ci.occ_mask;
         bool found_surf = false;
-        int floor_top_zi = -1;
         bool found_body = false;
-        bool found_lower_body = false;
-        bool found_upper_body = false;
         bool found_overhead = false;
         bool found_high_ceiling = false;
         double z_high_ceiling = 0.0;
@@ -1333,23 +1358,14 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           const int zi = __builtin_ctzll(m);
           m &= (m - 1);
           const double wz = z_world_lut_[static_cast<size_t>(zi)];
-          const double h_rel = wz - gz;
+          const double h_rel = (wz - gz) * plane_nz;
 
-          if (h_rel >= -0.15 && h_rel <= 0.08) {
-            floor_top_zi = zi;
-          }
-          if (h_rel >= 0.08 && h_rel < lower_body_top) {
-            found_lower_body = true;
-          }
           if (h_rel >= -0.15 && h_rel < eff_min_clearance) {
             if (!found_surf) {
               ci.z_surf = wz;
               found_surf = true;
             }
           } else if (h_rel >= eff_min_clearance && h_rel < robot_height_) {
-            if (h_rel >= lower_body_top) {
-              found_upper_body = true;
-            }
             if (!found_body) {
               ci.first_body_pt = Eigen::Vector3d(ci.wx, ci.wy, wz);
               found_body = true;
@@ -1367,39 +1383,7 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           }
         }
 
-        // Contiguous vertical-gap check (uphill/downhill tunnel-beam symmetry):
-        // If a column has floor occupancy (<= gz + 0.08) separated by a
-        // contiguous empty air gap of >= 3 voxels (>= 0.15m) from an upper beam
-        // cluster (z_high >= gz + 0.18m), classify as TUNNEL_OVERHEAD even if
-        // slope quantization puts z_high 1 voxel below robot_height_ = 0.235m.
-        if (found_surf && floor_top_zi >= 0 && floor_top_zi + 1 < nz_) {
-          const uint64_t above_mask =
-              ci.occ_mask & (~((uint64_t{1} << (floor_top_zi + 1)) - 1));
-          if (above_mask != 0) {
-            const int next_occ_zi = __builtin_ctzll(above_mask);
-            const int empty_gap_voxels = next_occ_zi - floor_top_zi - 1;
-            const double z_high =
-                z_world_lut_[static_cast<size_t>(next_occ_zi)];
-            if (empty_gap_voxels >= 3 && (z_high - gz) >= 0.18 &&
-                (z_high - gz) <= overhead_max_height_) {
-              found_body = false;
-              found_lower_body = false;
-              found_overhead = true;
-              ci.first_overhead_pt = Eigen::Vector3d(ci.wx, ci.wy, z_high);
-            }
-          }
-        }
-
         ci.has_surface = found_surf;
-        ci.has_lower_body_obs = found_lower_body;
-        ci.has_upper_body_only = (!found_lower_body && found_upper_body);
-
-        // Case (a): Column has empty lower band [0.08, 0.17), floating upper
-        // band [0.17, robot_height_), AND overhead occupancy >= robot_height_
-        // in the same column -> tunnel-beam bottom quantization, NOT wall.
-        if (ci.has_upper_body_only && found_overhead) {
-          found_body = false;
-        }
         ci.has_body_obs = found_body;
 
         if (!found_body && found_overhead) {
@@ -1425,7 +1409,7 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
                                        gz + robot_height_)) *
                              inv_resolution_)) -
                              origin_gz_);
-            const float min_miss_t = ci.col_last_hit_time - 0.5f;
+            const float min_miss_t = ci.col_last_hit_time - 1.2f;
             int recent_free_below = 0;
             for (int zi = zi_lo; zi <= zi_hi; ++zi) {
               const size_t vidx =
@@ -1433,12 +1417,12 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
                   static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
               if (log_odds_[vidx] < 0 && last_miss_time_[vidx] >= min_miss_t) {
                 recent_free_below++;
-                if (recent_free_below >= 1) {
+                if (recent_free_below >= 2) {
                   break;
                 }
               }
             }
-            if (recent_free_below >= 1) {
+            if (recent_free_below >= 2) {
               ci.has_overhead = true;
             } else {
               // Unverified floating vertical face with NO recent free space
@@ -1457,10 +1441,10 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       }
     }
 
-    // Stage 2.1: Safe 2-pass TUNNEL_OVERHEAD propagation into occluded-floor
-    // beam columns ONLY when adjacent to verified ground-backed overhead at
-    // matching Z AND with zero body-band occupancy (never into real walls!).
-    for (int pass = 0; pass < 2; ++pass) {
+    // Stage 2.1: Safe 6-pass TUNNEL_OVERHEAD propagation into occluded-floor
+    // beam columns ONLY when adjacent to verified overhead at matching Z AND
+    // with zero body-band wall neighbors (never into real walls/boxes!).
+    for (int pass = 0; pass < 6; ++pass) {
       for (int ix = 0; ix < nx_; ++ix) {
         const size_t row_off = static_cast<size_t>(ix) * ny_sz;
         for (int iy = 0; iy < ny_; ++iy) {
@@ -1505,53 +1489,6 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
             }
           }
           if (has_verified_ov_nbr && !has_true_body_nbr) {
-            ci.has_body_obs = false;
-            ci.has_overhead = true;
-            ci.first_overhead_pt = ci.first_body_pt;
-          }
-        }
-      }
-    }
-
-    // Stage 2.1b: Case (b) 2-pass tunnel-beam bottom quantization
-    // reclassification. If a column has empty lower band [0.08, 0.155) and ONLY
-    // floating [0.155, robot_height_) occupancy while adjacent to a
-    // TUNNEL_OVERHEAD neighbor (with no lower-band obstacle), reclassify as
-    // TUNNEL_OVERHEAD (2 passes clear 2-cell-wide bridge lips at tunnel
-    // mouths).
-    for (int pass = 0; pass < 2; ++pass) {
-      for (int ix = 0; ix < nx_; ++ix) {
-        const size_t row_off = static_cast<size_t>(ix) * ny_sz;
-        for (int iy = 0; iy < ny_; ++iy) {
-          const size_t idx = row_off + static_cast<size_t>(iy);
-          ColInfo &ci = cols_[idx];
-          if (!ci.valid || !ci.has_body_obs || !ci.has_upper_body_only ||
-              ci.has_lower_body_obs) {
-            continue;
-          }
-          bool has_overhead_nbr = false;
-          for (int dx = -1; dx <= 1 && !has_overhead_nbr; ++dx) {
-            const int nix = ix + dx;
-            if (nix < 0 || nix >= nx_) {
-              continue;
-            }
-            for (int dy = -1; dy <= 1; ++dy) {
-              if (dx == 0 && dy == 0) {
-                continue;
-              }
-              const int niy = iy + dy;
-              if (niy < 0 || niy >= ny_) {
-                continue;
-              }
-              const ColInfo &nci = cols_[static_cast<size_t>(nix) * ny_sz +
-                                         static_cast<size_t>(niy)];
-              if (nci.has_overhead && !nci.has_lower_body_obs) {
-                has_overhead_nbr = true;
-                break;
-              }
-            }
-          }
-          if (has_overhead_nbr) {
             ci.has_body_obs = false;
             ci.has_overhead = true;
             ci.first_overhead_pt = ci.first_body_pt;
@@ -1681,51 +1618,79 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
             !has_body_obs && z_smooth_valid_[c_idx]) {
           const double z_here = z_smooth_[c_idx];
 
-          // 3a: 8-direction cross-shadow drop-off lookahead (0.40m)
-          int dropoff_dirs = 0;
-          for (int d = 0; d < 8; ++d) {
-            const int ddx = kDirs[d][0];
-            const int ddy = kDirs[d][1];
-            const double step_len = (ddx != 0 && ddy != 0)
-                                        ? (resolution_ * 1.41421356)
-                                        : resolution_;
-            for (int k = 1; k <= max_look_steps; ++k) {
-              const double dist = static_cast<double>(k) * step_len;
-              if (dist > drop_lookahead_dist_) {
-                break;
-              }
-              const int nix = ix + k * ddx;
-              const int niy = iy + k * ddy;
-              if (nix < 0 || nix >= nx_ || niy < 0 || niy >= ny_) {
-                break;
-              }
-              const size_t n_idx =
-                  static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
-              const ColInfo &nci = cols_[n_idx];
-              if (!nci.valid) {
-                continue; // Cross empty/shadow cells
-              }
-              // Compare against raw nci.z_low (works even when lower floor
-              // below a highland cliff is disconnected from BFS ground_valid_)
-              const double drop = z_here - nci.z_low;
-              if (drop >= max_drop_height_ &&
-                  (drop / dist) >= drop_slope_tan_) {
-                dropoff_dirs++;
-                break;
-              }
-              // Stop if hitting a solid wall rising ABOVE z_here, or a
-              // same-level surface.
-              if (nci.has_body_obs &&
-                  nci.first_body_pt.z() > z_here + min_clearance_) {
-                break;
-              }
-              if (nci.has_surface) {
-                break;
+          // 3a: 8-direction cross-shadow drop-off lookahead (0.40m, capped at
+          // 2.8m range and requiring supported lower target so 1-voxel outliers
+          // on fast turns never trigger false DROP_OFF spikes).
+          constexpr double kDropOffMaxRangeSq = 2.8 * 2.8;
+          if (r_dist_sq <= kDropOffMaxRangeSq) {
+            int dropoff_dirs = 0;
+            for (int d = 0; d < 8; ++d) {
+              const int ddx = kDirs[d][0];
+              const int ddy = kDirs[d][1];
+              const double step_len = (ddx != 0 && ddy != 0)
+                                          ? (resolution_ * 1.41421356)
+                                          : resolution_;
+              for (int k = 1; k <= max_look_steps; ++k) {
+                const double dist = static_cast<double>(k) * step_len;
+                if (dist > drop_lookahead_dist_) {
+                  break;
+                }
+                const int nix = ix + k * ddx;
+                const int niy = iy + k * ddy;
+                if (nix < 0 || nix >= nx_ || niy < 0 || niy >= ny_) {
+                  break;
+                }
+                const size_t n_idx =
+                    static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
+                const ColInfo &nci = cols_[n_idx];
+                if (!nci.valid) {
+                  continue; // Cross empty/shadow cells
+                }
+                const double drop = z_here - nci.z_low;
+                if (drop >= max_drop_height_ &&
+                    (drop / dist) >= drop_slope_tan_) {
+                  // Verify lower target is supported (>= 1 consistent neighbor)
+                  bool lower_supported = false;
+                  for (int sx_d = -1; sx_d <= 1 && !lower_supported; ++sx_d) {
+                    const int anx = nix + sx_d;
+                    if (anx < 0 || anx >= nx_) {
+                      continue;
+                    }
+                    const size_t arow = static_cast<size_t>(anx) * ny_sz;
+                    for (int sy_d = -1; sy_d <= 1; ++sy_d) {
+                      if (sx_d == 0 && sy_d == 0) {
+                        continue;
+                      }
+                      const int any = niy + sy_d;
+                      if (any < 0 || any >= ny_) {
+                        continue;
+                      }
+                      const ColInfo &aci =
+                          cols_[arow + static_cast<size_t>(any)];
+                      if (aci.valid &&
+                          std::abs(aci.z_low - nci.z_low) <= 0.10) {
+                        lower_supported = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (lower_supported) {
+                    dropoff_dirs++;
+                  }
+                  break;
+                }
+                if (nci.has_body_obs &&
+                    nci.first_body_pt.z() > z_here + min_clearance_) {
+                  break;
+                }
+                if (nci.has_surface) {
+                  break;
+                }
               }
             }
-          }
-          if (dropoff_dirs >= 2) {
-            is_dropoff = true;
+            if (dropoff_dirs >= 2) {
+              is_dropoff = true;
+            }
           }
 
           // 3b: Crisp immediate step check + 7x7 outlier-rejected plane-fit
@@ -1837,10 +1802,9 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       }
     }
 
-    // Stage 3.5: 1-pass morphological filter on STEEP_SLOPE and DROP_OFF —
-    // drop isolated specks with < 2 same-class 8-neighbors so single-cell
-    // quantization noise never blocks a tunnel centerline or ramp transition.
-    auto denoiseClass = [&](SemanticType target_sem) {
+    // Stage 3.5: 1-pass morphological filter on STEEP_SLOPE (>=2) and DROP_OFF
+    // (>=3) — eliminates isolated specks and 2-cell noise pairs on fast turns.
+    auto denoiseClass = [&](SemanticType target_sem, int min_nbrs) {
       for (size_t i = 0; i < total_cols; ++i) {
         raw_body_obs_[i] = (sem_grid_[i] == target_sem) ? 1 : 0;
       }
@@ -1871,14 +1835,14 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
               }
             }
           }
-          if (nbr_same < 2) {
+          if (nbr_same < min_nbrs) {
             sem_grid_[idx] = SemanticType::SURFACE;
           }
         }
       }
     };
-    denoiseClass(SemanticType::STEEP_SLOPE);
-    denoiseClass(SemanticType::DROP_OFF);
+    denoiseClass(SemanticType::STEEP_SLOPE, 2);
+    denoiseClass(SemanticType::DROP_OFF, 3);
 
     // Stage 4a: Update per-column 2D Schmitt-trigger hysteresis (0..4,
     // activate at >=2, clear at ==0) for both lethal obstacles and
@@ -1983,10 +1947,19 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
         const size_t r_cidx = ring_row_off + static_cast<size_t>(wy_idx);
 
         bool confirmed_lethal = (active_obs_grid_[c_idx] != 0);
+        // Explicit self-robot mask in Stage 4b (guarantees 0 self-robot leaks)
+        const double rdx_b = cell_wx - r_x;
+        const double rdy_b = cell_wy - r_y;
+        if (rdx_b * rdx_b + rdy_b * rdy_b < self_r_sq) {
+          confirmed_lethal = false;
+        }
         if (confirmed_lethal) {
-          // Post-hysteresis 8-neighbor isolated-speck check
-          bool has_active_nbr = false;
-          for (int dx = -1; dx <= 1 && !has_active_nbr; ++dx) {
+          // Post-hysteresis 8-neighbor speck filter: require >= 1 active
+          // 8-neighbor (kills lone 1-cell noise specks while preserving sparse
+          // boxes, thin wall edges, and steps; 2-frame Schmitt trigger already
+          // blocks 1-frame transient noise).
+          int active_nbr_cnt = 0;
+          for (int dx = -1; dx <= 1 && active_nbr_cnt < 1; ++dx) {
             const int nix = ix + dx;
             if (nix < 0 || nix >= nx_) {
               continue;
@@ -2001,12 +1974,12 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
                 continue;
               }
               if (active_obs_grid_[nrow + static_cast<size_t>(niy)] != 0) {
-                has_active_nbr = true;
+                active_nbr_cnt++;
                 break;
               }
             }
           }
-          if (!has_active_nbr) {
+          if (active_nbr_cnt < 1) {
             confirmed_lethal = false;
           }
         }
