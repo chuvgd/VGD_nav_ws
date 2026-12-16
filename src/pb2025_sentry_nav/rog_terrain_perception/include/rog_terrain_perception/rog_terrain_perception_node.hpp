@@ -110,6 +110,7 @@ private:
   double max_data_range_{10.0};
   double self_filter_radius_{0.50};
   double self_filter_height_{0.65};
+  double semantic_memory_ttl_{25.0};
   bool enable_raycasting_{true};
 
   // Ring-buffer dimensions
@@ -131,6 +132,9 @@ private:
   std::vector<uint8_t> ov_confirm_cnt_;
   std::vector<uint8_t> ov_active_;
   std::vector<float> ov_z_;
+  // Persistent per-column semantic memory (0=NONE, 1=WALL, 2=OVERHEAD)
+  std::vector<uint8_t> mem_sem_;
+  std::vector<float> mem_last_seen_t_;
   uint32_t frame_id_{1};
   bool time_origin_set_{false};
   double time_origin_sec_{0.0};
@@ -153,6 +157,8 @@ private:
   std::vector<uint8_t> ground_valid_;
   std::vector<uint8_t> ground_gap_dist_;
   std::vector<int> bfs_queue_;
+  std::vector<uint8_t> float_visited_;
+  std::vector<int> float_comp_cells_;
   std::vector<uint8_t> raw_body_obs_;
   std::vector<double> z_smooth_;
   std::vector<uint8_t> z_smooth_valid_;
