@@ -36,7 +36,6 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
     use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
-    use_ground_segmentation = LaunchConfiguration("use_ground_segmentation")
 
     # Variables
     lifecycle_nodes = ["map_saver"]
@@ -93,12 +92,6 @@ def generate_launch_description():
         description="Build the map from terrain_map_ext",
     )
 
-    declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
-        "use_ground_segmentation",
-        default_value="false",
-        description="Build the map from GSeg3D obstacle points instead of terrain_map_ext",
-    )
-
     start_map_saver_server_cmd = Node(
         package="nav2_map_server",
         executable="map_saver_server",
@@ -132,14 +125,12 @@ def generate_launch_description():
         parameters=[configured_params],
         arguments=["--ros-args", "--log-level", log_level],
         remappings=[
-            # 建图输入：仿真用 GSeg3D 的 obstacle_points（base_footprint），
-            # 由参数里的 min_height/max_height 裁剪感知高度带。
+            # 建图输入：实车用 terrain_map_ext，仿真用 Rog 感知输出的
+            # obstacle_points（由参数里的 min_height/max_height 裁剪高度带）。
             ("cloud_in", PythonExpression([
-                "'ground_segmentation/obstacle_points' if '",
-                use_ground_segmentation,
-                "' in ('true', 'True', '1') else ('terrain_map_ext' if '",
+                "'terrain_map_ext' if '",
                 use_terrain_analysis,
-                "' in ('true', 'True', '1') else 'rog_terrain/obstacle_points')",
+                "' in ('true', 'True', '1') else 'rog_terrain/obstacle_points'",
             ])),
             ("scan", "obstacle_scan"),
         ],
@@ -211,7 +202,6 @@ def generate_launch_description():
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
     ld.add_action(declare_use_terrain_analysis_cmd)
-    ld.add_action(declare_use_ground_segmentation_cmd)
 
     # Running Map Saver Server
     ld.add_action(start_map_saver_server_cmd)

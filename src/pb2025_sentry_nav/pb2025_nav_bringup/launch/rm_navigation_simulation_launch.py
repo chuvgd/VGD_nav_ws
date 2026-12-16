@@ -20,7 +20,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression, TextSubstitution
+from launch.substitutions import LaunchConfiguration, TextSubstitution
 from launch_ros.actions import Node, PushRosNamespace, SetRemap
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
@@ -44,7 +44,6 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     rviz_config_file = LaunchConfiguration("rviz_config_file")
     use_rviz = LaunchConfiguration("use_rviz")
-    use_ground_segmentation = LaunchConfiguration("use_ground_segmentation")
 
     configured_params = ParameterFile(
         RewrittenYaml(
@@ -139,12 +138,6 @@ def generate_launch_description():
         "use_rviz", default_value="True", description="Whether to start RVIZ"
     )
 
-    declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
-        "use_ground_segmentation",
-        default_value="False",
-        description="Whether to start legacy ground_segmentation_ros2 (disabled when using RogTerrainLayer on registered_scan)",
-    )
-
     start_velodyne_convert_tool = Node(
         package="ign_sim_pointcloud_tool",
         executable="ign_sim_pointcloud_tool_node",
@@ -154,40 +147,7 @@ def generate_launch_description():
         parameters=[configured_params],
     )
 
-    start_ground_segmentation_cmd = GroupAction(
-        condition=IfCondition(use_ground_segmentation),
-        actions=[
-            PushRosNamespace(namespace=namespace),
-            SetRemap("/tf", "tf"),
-            SetRemap("/tf_static", "tf_static"),
-            Node(
-                package="ground_segmentation_ros2",
-                executable="ground_segmentation_ros2_node",
-                name="ground_segmentation",
-                output="screen",
-                parameters=[configured_params],
-                remappings=[
-                    ("/ground_segmentation/input_pointcloud", "sensor_scan"),
-                    ("/ground_segmentation/input_imu", "livox/imu"),
-                    (
-                        "/ground_segmentation/ground_points",
-                        "ground_segmentation/ground_points",
-                    ),
-                    (
-                        "/ground_segmentation/obstacle_points",
-                        "ground_segmentation/obstacle_points",
-                    ),
-                    (
-                        "/ground_segmentation/raw_points",
-                        "ground_segmentation/raw_points",
-                    ),
-                ],
-            ),
-        ],
-    )
-
     start_rog_terrain_perception_cmd = GroupAction(
-        condition=IfCondition(PythonExpression(["not ", use_ground_segmentation])),
         actions=[
             PushRosNamespace(namespace=namespace),
             SetRemap("/tf", "tf"),
@@ -225,7 +185,6 @@ def generate_launch_description():
             "use_composition": use_composition,
             "use_respawn": use_respawn,
             "use_terrain_analysis": "False",
-            "use_ground_segmentation": use_ground_segmentation,
         }.items(),
     )
 
@@ -253,11 +212,9 @@ def generate_launch_description():
     ld.add_action(declare_rviz_config_file_cmd)
     ld.add_action(declare_use_rviz_cmd)
     ld.add_action(declare_use_respawn_cmd)
-    ld.add_action(declare_use_ground_segmentation_cmd)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(start_velodyne_convert_tool)
-    ld.add_action(start_ground_segmentation_cmd)
     ld.add_action(start_rog_terrain_perception_cmd)
     ld.add_action(bringup_cmd)
     ld.add_action(joy_teleop_cmd)

@@ -47,6 +47,19 @@ private:
     double z_surf{0.0};
     float col_last_hit_time{0.0f};
     uint64_t occ_mask{0};
+    // Column projection evidence.  occ_mask/known_mask use the local Z window
+    // index (bit zi == window slice origin_gz_ + zi).  known_mask contains every
+    // voxel with non-zero log-odds (known free or occupied); it is what the
+    // vertical-occupancy classifier uses as "observed".
+    uint64_t known_mask{0};
+    int known_count{0};
+    int occ_count{0};
+    double z_high{0.0};
+    double height_delta{0.0};
+    double vertical_occ_ratio{0.0};
+    double max_hole{0.0};
+    int robot_band_occ{0};
+    int robot_band_known{0};
     Eigen::Vector3d first_body_pt{Eigen::Vector3d::Zero()};
     Eigen::Vector3d first_overhead_pt{Eigen::Vector3d::Zero()};
   };
@@ -81,6 +94,10 @@ private:
 
   int l_hit_{22};
   int l_miss_{20};
+  // Miss evidence for free-space rays cast by the 3D DDA. This is intentionally
+  // separate from l_miss_ (used by the 2D angular dynamic-obstacle clearing):
+  // static ground/overhead beams must not be erased by a single sparse free ray.
+  int l_miss_ray_{20};
   int l_min_{-15};
   int l_max_{45};
   int l_occ_thresh_{20};
@@ -112,6 +129,19 @@ private:
   double self_filter_height_{0.65};
   double semantic_memory_ttl_{25.0};
   bool enable_raycasting_{true};
+
+  // Column-level 2D passability projection (ROG-Map/USTC-style vertical
+  // structure).  This is the replacement for relying on free rays/memory to
+  // decide whether an overhead beam is a tunnel.  Kept behind a switch for
+  // A/B validation before it becomes the default.
+  bool enable_column_projection_{false};
+  double column_gap_fill_{0.15};
+  int column_min_observed_{2};
+  double column_surface_height_delta_max_{0.25};
+  double column_wall_height_delta_min_{0.50};
+  double column_wall_occupancy_ratio_min_{0.80};
+  double column_tunnel_occupancy_ratio_max_{0.60};
+  double column_semantic_hold_{0.0};  // short wall/overhead hysteresis, not 25 s
 
   // Ring-buffer dimensions
   int nx_{0}, ny_{0}, nz_{0};

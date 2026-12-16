@@ -51,7 +51,6 @@ def generate_launch_description():
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
     use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
-    use_ground_segmentation = LaunchConfiguration("use_ground_segmentation")
 
     # Create our own temporary YAML files that include substitutions
     param_substitutions = {"use_sim_time": use_sim_time, "yaml_filename": map_yaml_file}
@@ -144,12 +143,6 @@ def generate_launch_description():
         description="Whether to start terrain_analysis and terrain_analysis_ext",
     )
 
-    declare_use_ground_segmentation_cmd = DeclareLaunchArgument(
-        "use_ground_segmentation",
-        default_value=PythonExpression(["not ", use_terrain_analysis]),
-        description="Whether to use ground_segmentation instead of terrain_analysis",
-    )
-
     # Specify the actions
     bringup_cmd_group = GroupAction(
         [
@@ -177,7 +170,6 @@ def generate_launch_description():
                     "use_respawn": use_respawn,
                     "params_file": params_file,
                     "use_terrain_analysis": use_terrain_analysis,
-                    "use_ground_segmentation": use_ground_segmentation,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -235,7 +227,6 @@ def generate_launch_description():
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
     ld.add_action(declare_use_terrain_analysis_cmd)
-    ld.add_action(declare_use_ground_segmentation_cmd)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(bringup_cmd_group)

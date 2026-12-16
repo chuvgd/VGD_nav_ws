@@ -42,6 +42,33 @@ void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_odom,
   }
 }
 
+// Fill small vertical gaps between occupied voxels in one column.  A sparse
+// 32-line / Mid-360 ring can leave a 1-3 voxel hole in a solid wall; closing
+// those small holes keeps the wall "solid" without bridging the much larger
+// hollow gap of a tunnel/overhead beam.
+inline uint64_t closeVerticalMask(uint64_t mask, int nz, int max_gap_cells) {
+  if (mask == 0 || max_gap_cells <= 0 || nz <= 1) {
+    return mask;
+  }
+  uint64_t closed = mask;
+  int prev = -1;
+  for (int zi = 0; zi < nz; ++zi) {
+    if ((mask & (uint64_t{1} << zi)) == 0) {
+      continue;
+    }
+    if (prev >= 0) {
+      const int gap = zi - prev - 1;
+      if (gap > 0 && gap <= max_gap_cells) {
+        for (int j = prev + 1; j < zi; ++j) {
+          closed |= (uint64_t{1} << j);
+        }
+      }
+    }
+    prev = zi;
+  }
+  return closed;
+}
+
 inline bool computeAngularBin(double dx, double dy, double dz, double dist,
                               int kAzBins, int kElBins, double kElMinDeg,
                               double kElStepDeg, int &az_bin, int &el_bin) {
@@ -83,6 +110,10 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
 
   l_hit_ = declare_parameter<int>("l_hit", 22);
   l_miss_ = declare_parameter<int>("l_miss", 20);
+  // Backward-compatible default: if l_miss_ray is not configured, keep the
+  // previous shared miss value. Set it smaller in the config to protect static
+  // ground/overhead voxels from sparse DDA free rays.
+  l_miss_ray_ = declare_parameter<int>("l_miss_ray", l_miss_);
   l_min_ = declare_parameter<int>("l_min", -15);
   l_max_ = declare_parameter<int>("l_max", 45);
   l_occ_thresh_ = declare_parameter<int>("l_occ_thresh", 20);
@@ -116,6 +147,21 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   self_filter_height_ = declare_parameter<double>("self_filter_height", 0.65);
   semantic_memory_ttl_ = declare_parameter<double>("semantic_memory_ttl", 25.0);
   enable_raycasting_ = declare_parameter<bool>("enable_raycasting", true);
+
+  enable_column_projection_ =
+      declare_parameter<bool>("enable_column_projection", false);
+  column_gap_fill_ = declare_parameter<double>("column_gap_fill", 0.15);
+  column_min_observed_ = declare_parameter<int>("column_min_observed", 2);
+  column_surface_height_delta_max_ =
+      declare_parameter<double>("column_surface_height_delta_max", 0.25);
+  column_wall_height_delta_min_ =
+      declare_parameter<double>("column_wall_height_delta_min", 0.50);
+  column_wall_occupancy_ratio_min_ =
+      declare_parameter<double>("column_wall_occupancy_ratio_min", 0.80);
+  column_tunnel_occupancy_ratio_max_ =
+      declare_parameter<double>("column_tunnel_occupancy_ratio_max", 0.60);
+  column_semantic_hold_ =
+      declare_parameter<double>("column_semantic_hold", 0.0);
 
   nx_ =
       std::max(20, static_cast<int>(std::round(window_size_x_ / resolution_)));
@@ -527,7 +573,7 @@ void RogTerrainPerceptionNode::castRayDDA(double sx, double sy, double sz,
         const int16_t prev = log_odds_[vidx];
         if (prev > l_min_) {
           const int16_t next = static_cast<int16_t>(
-              std::max<int>(l_min_, static_cast<int>(prev) - l_miss_));
+              std::max<int>(l_min_, static_cast<int>(prev) - l_miss_ray_));
           log_odds_[vidx] = next;
           if (prev >= l_occ_thresh_ && next < l_occ_thresh_ &&
               col_occ_count_[cidx] > 0) {
@@ -953,6 +999,15 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       cols_[i].body_occ_cnt = 0;
       cols_[i].col_last_hit_time = 0.0f;
       cols_[i].occ_mask = 0;
+      cols_[i].known_mask = 0;
+      cols_[i].known_count = 0;
+      cols_[i].occ_count = 0;
+      cols_[i].z_high = 0.0;
+      cols_[i].height_delta = 0.0;
+      cols_[i].vertical_occ_ratio = 0.0;
+      cols_[i].max_hole = 0.0;
+      cols_[i].robot_band_occ = 0;
+      cols_[i].robot_band_known = 0;
     }
 
     // Stage 1: Split temporal decay (ground slow, elevated body faster) +
@@ -976,11 +1031,15 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
         int first_zi = -1;
         double first_z = 0.0;
         uint64_t mask = 0;
+        uint64_t known_mask = 0;
         float max_hit_t = 0.0f;
 
         for (int zi = 0; zi < nz_; ++zi) {
           const size_t vidx =
               base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
+          if (log_odds_[vidx] != 0) {
+            known_mask |= (uint64_t{1} << zi);
+          }
           if (log_odds_[vidx] < l_occ_thresh_) {
             continue;
           }
@@ -1039,6 +1098,8 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           ci.z_surf = first_z;
           ci.col_last_hit_time = max_hit_t;
           ci.occ_mask = mask;
+          ci.known_mask = known_mask;
+          ci.known_count = __builtin_popcountll(known_mask);
         }
       }
     }
@@ -1528,6 +1589,7 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           return cnt;
         };
 
+        if (!enable_column_projection_) {
         if (found_body) {
           if (mem_valid && mem_sem_[r_cidx] == 2 && !found_low_body &&
               found_overhead) {
@@ -1622,9 +1684,204 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
           // Bare surface with no elevated obstacle/overhead -> clear memory
           mem_sem_[r_cidx] = 0;
         }
+        }  // end legacy memory classification (new mode uses column projection)
       }
     }
 
+    // Stage 2.01: Column-level 2D passability projection.  This is the
+    // ROG-Map/USTC-style alternative to trusting a single free ray: compute
+    // each column's vertical structure once, then decide ground / wall /
+    // hollow overhead.  The 3D voxels are kept unchanged; only the 2D semantic
+    // flags are rewritten, so DO NOT erase a tunnel/beam here.
+    if (enable_column_projection_) {
+      const int gap_cells = std::max(
+          0, static_cast<int>(std::lround(column_gap_fill_ * inv_resolution_)));
+      for (int ix = 0; ix < nx_; ++ix) {
+        const int gx = origin_gx_ + ix;
+        const int wx_idx = wrapCoord(gx, nx_);
+        const size_t row_off = static_cast<size_t>(ix) * ny_sz;
+        for (int iy = 0; iy < ny_; ++iy) {
+          const size_t idx = row_off + static_cast<size_t>(iy);
+          ColInfo &ci = cols_[idx];
+          if (!ci.valid || ci.occ_mask == 0) {
+            continue;
+          }
+          if (ci.known_count < column_min_observed_) {
+            // Not enough observed structure: leave the legacy decision for
+            // this column rather than inventing a wall/tunnel.
+            continue;
+          }
+
+          const bool has_gref = (ground_valid_[idx] != 0);
+          const double gz =
+              has_gref ? ground_z_smooth_[idx]
+                       : ((ci.z_low >= r_z + robot_height_)
+                              ? r_z
+                              : std::min(ci.z_low, r_z));
+          const uint64_t closed =
+              closeVerticalMask(ci.occ_mask, nz_, gap_cells);
+          if (closed == 0) {
+            continue;
+          }
+          const int first_zi = __builtin_ctzll(closed);
+          const int last_zi = 63 - __builtin_clzll(closed);
+          const double z_low = z_world_lut_[static_cast<size_t>(first_zi)];
+          const double z_high = z_world_lut_[static_cast<size_t>(last_zi)];
+          const int occ_count = __builtin_popcountll(closed);
+          const double height_delta = z_high - z_low;
+          const double vertical_ratio =
+              height_delta > 1e-6
+                  ? (std::max(0, occ_count - 1) * resolution_) / height_delta
+                  : 0.0;
+
+          int max_hole_cells = 0;
+          {
+            int run = 0;
+            for (int zi = first_zi + 1; zi < last_zi; ++zi) {
+              if ((closed & (uint64_t{1} << zi)) != 0) {
+                run = 0;
+              } else if (++run > max_hole_cells) {
+                max_hole_cells = run;
+              }
+            }
+          }
+          const double max_hole = max_hole_cells * resolution_;
+
+          const double band_lo = gz + min_clearance_;
+          const double band_hi = gz + robot_height_;
+          int robot_band_occ = 0;
+          int robot_band_known = 0;
+          bool surface_here = false;
+          double z_surf_new = 0.0;
+          bool have_body = false;
+          bool have_overhead = false;
+          double first_body_z = gz;
+          double first_overhead_z = z_high;
+          for (int zi = first_zi; zi <= last_zi; ++zi) {
+            const double wz = z_world_lut_[static_cast<size_t>(zi)];
+            const bool occ = (closed & (uint64_t{1} << zi)) != 0;
+            const bool known = (ci.known_mask & (uint64_t{1} << zi)) != 0;
+            if (known && wz >= band_lo && wz < band_hi) {
+              robot_band_known++;
+            }
+            if (!occ) {
+              continue;
+            }
+            if (!surface_here && wz >= gz - 0.15 && wz < band_lo) {
+              surface_here = true;
+              z_surf_new = wz;
+            }
+            if (wz >= band_lo && wz < band_hi) {
+              robot_band_occ++;
+              if (!have_body) {
+                first_body_z = wz;
+                have_body = true;
+              }
+            } else if (wz >= band_hi) {
+              if (!have_overhead) {
+                first_overhead_z = wz;
+                have_overhead = true;
+              }
+            }
+          }
+
+          const bool above_robot = (z_high > band_hi + 1e-6);
+          // A solid vertical structure that extends through the robot height
+          // band is a wall, even if one 32-line ring left a gap in that band
+          // (small gaps were already closed).  A hollow tunnel has a large
+          // vertical hole and a low occupancy ratio instead.
+          const bool solid_vertical =
+              (height_delta >= column_wall_height_delta_min_) &&
+              (vertical_ratio >= column_wall_occupancy_ratio_min_) &&
+              (max_hole < robot_height_);
+          const bool hollow =
+              (height_delta >= robot_height_) &&
+              (max_hole >= robot_height_) &&
+              (vertical_ratio <= column_tunnel_occupancy_ratio_max_) &&
+              !solid_vertical;
+
+          // A solid vertical column is a wall even when its lower/robot-band
+          // part was not observed in this frame (the upper wall segment must
+          // not be mistaken for a passable overhead beam).
+          bool body = (robot_band_occ > 0) || (solid_vertical && !hollow);
+          if (!body && surface_here && above_robot && !hollow) {
+            // Ground plus a structure above, but no hollow gap and no vertical
+            // band hit: conservative wall decision (sparse 32-line wall).
+            body = true;
+          }
+          const bool overhead = !body && above_robot;
+          const bool surface = !body && !overhead && surface_here;
+
+          // Short semantic hysteresis (Walker-style ~1.5 s) for structures that
+          // flicker between wall and overhead when a sparse ring loses the
+          // robot-band or a slit: keep the previous wall decision briefly.  The
+          // old 25 s memory / free-ray guards are intentionally bypassed.
+          const int wy_idx_h = wrapCoord(origin_gy_ + iy, ny_);
+          const size_t r_cidx_h = static_cast<size_t>(wx_idx) * ny_sz +
+                                  static_cast<size_t>(wy_idx_h);
+          const int prev_sem = mem_sem_[r_cidx_h];
+          const float prev_age = cur_time_rel - mem_last_seen_t_[r_cidx_h];
+          const bool prev_wall =
+              (prev_sem == 1 && prev_age >= 0.0f &&
+               prev_age <= static_cast<float>(column_semantic_hold_));
+          const bool prev_overhead =
+              (prev_sem == 2 && prev_age >= 0.0f &&
+               prev_age <= static_cast<float>(column_semantic_hold_));
+          bool body_out = body;
+          bool overhead_out = overhead;
+          if (!body_out && prev_wall) {
+            body_out = true;
+          }
+          if (!body_out && prev_overhead) {
+            overhead_out = true;
+          }
+          if (body_out) {
+            overhead_out = false;
+          }
+          // Only refresh the memory timestamp on current-frame evidence.  A
+          // held wall/overhead must NOT refresh itself (otherwise a single
+          // wall decision would become a permanent 25 s-like memory).
+          if (body) {
+            mem_sem_[r_cidx_h] = 1;
+            mem_last_seen_t_[r_cidx_h] = cur_time_rel;
+          } else if (overhead) {
+            if (!prev_wall) {
+              mem_sem_[r_cidx_h] = 2;
+              mem_last_seen_t_[r_cidx_h] = cur_time_rel;
+            }
+          } else if (!prev_wall && !prev_overhead) {
+            mem_sem_[r_cidx_h] = 0;
+          }
+
+          ci.occ_count = occ_count;
+          ci.z_high = z_high;
+          ci.height_delta = height_delta;
+          ci.vertical_occ_ratio = vertical_ratio;
+          ci.max_hole = max_hole;
+          ci.robot_band_occ = robot_band_occ;
+          ci.robot_band_known = robot_band_known;
+          ci.has_surface = surface_here;
+          if (surface_here) {
+            ci.z_surf = z_surf_new;
+          }
+          ci.has_body_obs = body_out;
+          ci.has_lower_body_obs = body_out;
+          ci.has_upper_body_only = false;
+          ci.has_overhead = overhead_out;
+          ci.ground_backed_overhead = overhead_out && surface_here;
+          if (body_out) {
+            ci.first_body_pt = Eigen::Vector3d(ci.wx, ci.wy, first_body_z);
+          }
+          if (overhead_out) {
+            ci.first_overhead_pt =
+                Eigen::Vector3d(ci.wx, ci.wy, first_overhead_z);
+          }
+          (void)surface;
+        }
+      }
+    }
+
+    if (!enable_column_projection_) {
     // Stage 2.02: Multi-pass 3x3 Wall-Continuity Guard (USTC vertical-wall
     // continuity). Prevents 32-line ring gaps or Mid-360 sparse frames from
     // turning a vertical wall into blue TUNNEL_OVERHEAD when rays never
@@ -1900,6 +2157,8 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
       }
     }
 
+    }  // end legacy Stage 2.02/2.05/2.1 overhead guards
+
     // Stage 2.2: Morphological denoising of BODY_OBSTACLE (drop isolated
     // 0-neighbor specks when min_body_obs_neighbors_ == 1).
     for (size_t i = 0; i < total_cols; ++i) {
@@ -2049,7 +2308,18 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
                 if (!nci.valid) {
                   continue; // Cross empty/shadow cells
                 }
-                const double drop = z_here - nci.z_low;
+                // A drop-off must be measured to the neighbor's *surface*, not
+                // to its lowest occupied voxel.  The latter is the lower tunnel
+                // floor under an overhead beam and produced cross-level DROP
+                // false positives.  Require an actual observed surface.
+                if (!nci.has_surface) {
+                  if (nci.has_body_obs &&
+                      nci.first_body_pt.z() > z_here + min_clearance_) {
+                    break;
+                  }
+                  continue;
+                }
+                const double drop = z_here - nci.z_surf;
                 if (drop >= max_drop_height_ &&
                     (drop / dist) >= drop_slope_tan_) {
                   // Verify lower target is supported (>= 1 consistent neighbor)
@@ -2070,8 +2340,8 @@ void RogTerrainPerceptionNode::processAndPublish(const rclcpp::Time &stamp,
                       }
                       const ColInfo &aci =
                           cols_[arow + static_cast<size_t>(any)];
-                      if (aci.valid &&
-                          std::abs(aci.z_low - nci.z_low) <= 0.10) {
+                      if (aci.valid && aci.has_surface &&
+                          std::abs(aci.z_surf - nci.z_surf) <= 0.10) {
                         lower_supported = true;
                         break;
                       }
