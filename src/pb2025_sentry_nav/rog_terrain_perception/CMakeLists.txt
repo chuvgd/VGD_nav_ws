@@ -15,8 +15,22 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+endif()
+
 add_executable(rog_terrain_perception_node
   src/rog_terrain_perception_node.cpp
+  src/semantics/column_features.cpp
+  src/semantics/column_classifier.cpp
+  src/ros/parameter_loader.cpp
+  src/pipeline/terrain_pipeline.cpp
+  src/core/ground_estimator.cpp
+  src/core/ray_visibility.cpp
+  src/core/sliding_voxel_map.cpp
+  src/semantics/slope_drop.cpp
+  src/semantics/temporal_filter.cpp
+  src/semantics/terrain_projection.cpp
 )
 
 target_include_directories(rog_terrain_perception_node
@@ -47,5 +61,21 @@ install(
   DIRECTORY include/
   DESTINATION include
 )
+
+if(BUILD_TESTING)
+  ament_add_gtest(test_terrain_core test/test_terrain_core.cpp)
+  if(TARGET test_terrain_core)
+    target_sources(test_terrain_core PRIVATE
+      src/core/sliding_voxel_map.cpp
+      src/semantics/column_features.cpp
+      src/semantics/temporal_filter.cpp
+    )
+    target_include_directories(test_terrain_core PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+      ${EIGEN3_INCLUDE_DIRS}
+    )
+    target_compile_features(test_terrain_core PRIVATE cxx_std_17)
+  endif()
+endif()
 
 ament_package()
