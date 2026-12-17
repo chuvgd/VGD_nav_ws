@@ -4,13 +4,10 @@
 #include <cstdint>
 #include <vector>
 
-namespace rog_terrain_perception
-{
-namespace core
-{
+namespace rog_terrain_perception {
+namespace core {
 
-struct RayVisibilityConfig
-{
+struct RayVisibilityConfig {
   int l_miss{20};
   int l_miss_ray{20};
   int l_min{-15};
@@ -21,8 +18,7 @@ struct RayVisibilityConfig
   double angular_clear_min_age{0.40};
 };
 
-struct RayVisibilityContext
-{
+struct RayVisibilityContext {
   int nx{0};
   int ny{0};
   int nz{0};
@@ -33,31 +29,32 @@ struct RayVisibilityContext
   double inv_resolution{20.0};
   uint32_t frame_id{0};
 
-  std::vector<int16_t> * log_odds{nullptr};
-  std::vector<uint32_t> * last_hit_frame{nullptr};
-  std::vector<uint32_t> * last_miss_frame{nullptr};
-  std::vector<float> * last_hit_time{nullptr};
-  std::vector<float> * last_miss_time{nullptr};
-  std::vector<uint16_t> * col_occ_count{nullptr};
-  std::vector<int> * wz_lut{nullptr};
-  std::vector<double> * z_world_lut{nullptr};
-  std::vector<float> * bin_max_range{nullptr};
+  std::vector<int16_t> *log_odds{nullptr};
+  std::vector<uint32_t> *last_hit_frame{nullptr};
+  std::vector<uint32_t> *last_miss_frame{nullptr};
+  std::vector<float> *last_hit_time{nullptr};
+  std::vector<float> *last_miss_time{nullptr};
+  std::vector<uint16_t> *col_occ_count{nullptr};
+  std::vector<int> *wz_lut{nullptr};
+  std::vector<double> *z_world_lut{nullptr};
+  std::vector<float> *bin_max_range{nullptr};
 };
 
-bool computeAngularBin(
-  double dx, double dy, double dz, double dist, int kAzBins, int kElBins,
-  double kElMinDeg, double kElStepDeg, int & az_bin, int & el_bin);
+bool computeAngularBin(double dx, double dy, double dz, double dist,
+                       int kAzBins, int kElBins, double kElMinDeg,
+                       double kElStepDeg, int &az_bin, int &el_bin);
 
-void castRayDDA(
-  const RayVisibilityContext & ctx, const RayVisibilityConfig & cfg,
-  double sx, double sy, double sz, double ex, double ey, double ez,
-  int egx, int egy, int egz, bool has_endpoint_hit, float cur_time_rel);
+void castRayDDA(const RayVisibilityContext &ctx, const RayVisibilityConfig &cfg,
+                double sx, double sy, double sz, double ex, double ey,
+                double ez, int egx, int egy, int egz, bool has_endpoint_hit,
+                float cur_time_rel);
 
-void clearDynamicObstaclesAngular(
-  const RayVisibilityContext & ctx, const RayVisibilityConfig & cfg,
-  double sx, double sy, double sz, double r_z, float cur_time_rel);
+void clearDynamicObstaclesAngular(const RayVisibilityContext &ctx,
+                                  const RayVisibilityConfig &cfg, double sx,
+                                  double sy, double sz, double r_z,
+                                  float cur_time_rel);
 
-}  // namespace core
-}  // namespace rog_terrain_perception
+} // namespace core
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__CORE__RAY_VISIBILITY_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__CORE__RAY_VISIBILITY_HPP_

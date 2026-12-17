@@ -4,23 +4,19 @@
 #include <cmath>
 #include <limits>
 
-namespace rog_terrain_perception
-{
-namespace core
-{
+namespace rog_terrain_perception {
+namespace core {
 
 namespace {
-inline int wrapCoord(int v, int n)
-{
+inline int wrapCoord(int v, int n) {
   const int r = v % n;
   return r < 0 ? r + n : r;
 }
-}  // namespace
+} // namespace
 
-bool computeAngularBin(
-  double dx, double dy, double dz, double dist, int kAzBins, int kElBins,
-  double kElMinDeg, double kElStepDeg, int & az_bin, int & el_bin)
-{
+bool computeAngularBin(double dx, double dy, double dz, double dist,
+                       int kAzBins, int kElBins, double kElMinDeg,
+                       double kElStepDeg, int &az_bin, int &el_bin) {
 
   if (dist < 1e-4) {
     return false;
@@ -37,13 +33,12 @@ bool computeAngularBin(
   return (el_bin >= 0 && el_bin < kElBins);
 }
 
-void castRayDDA(
-  const RayVisibilityContext & ctx, const RayVisibilityConfig & cfg,
-  double sx, double sy, double sz, double ex, double ey, double ez,
-  int egx, int egy, int egz, bool has_endpoint_hit, float cur_time_rel)
-{
+void castRayDDA(const RayVisibilityContext &ctx, const RayVisibilityConfig &cfg,
+                double sx, double sy, double sz, double ex, double ey,
+                double ez, int egx, int egy, int egz, bool has_endpoint_hit,
+                float cur_time_rel) {
   if (!ctx.log_odds || !ctx.last_hit_frame || !ctx.last_miss_frame ||
-    !ctx.last_miss_time || !ctx.col_occ_count) {
+      !ctx.last_miss_time || !ctx.col_occ_count) {
     return;
   }
   const int nx = ctx.nx;
@@ -55,18 +50,22 @@ void castRayDDA(
   const double resolution = ctx.resolution;
   const double inv_resolution = ctx.inv_resolution;
   const uint32_t frame_id = ctx.frame_id;
-  auto & log_odds = *ctx.log_odds;
-  auto & last_hit_frame = *ctx.last_hit_frame;
-  auto & last_miss_frame = *ctx.last_miss_frame;
-  auto & last_miss_time = *ctx.last_miss_time;
-  auto & col_occ_count = *ctx.col_occ_count;
+  auto &log_odds = *ctx.log_odds;
+  auto &last_hit_frame = *ctx.last_hit_frame;
+  auto &last_miss_frame = *ctx.last_miss_frame;
+  auto &last_miss_time = *ctx.last_miss_time;
+  auto &col_occ_count = *ctx.col_occ_count;
   auto colIndex = [&](int gx, int gy) -> size_t {
     const int wx = wrapCoord(gx, nx);
     const int wy = wrapCoord(gy, ny);
     return static_cast<size_t>(wx) * static_cast<size_t>(ny) +
            static_cast<size_t>(wy);
   };
-  (void)egx; (void)egy; (void)egz; (void)has_endpoint_hit; (void)cur_time_rel;
+  (void)egx;
+  (void)egy;
+  (void)egz;
+  (void)has_endpoint_hit;
+  (void)cur_time_rel;
 
   const double dx = ex - sx;
   const double dy = ey - sy;
@@ -84,14 +83,11 @@ void castRayDDA(
   }
 
   const double min_x = static_cast<double>(origin_gx) * resolution;
-  const double max_x =
-      static_cast<double>(origin_gx + nx) * resolution - 1e-6;
+  const double max_x = static_cast<double>(origin_gx + nx) * resolution - 1e-6;
   const double min_y = static_cast<double>(origin_gy) * resolution;
-  const double max_y =
-      static_cast<double>(origin_gy + ny) * resolution - 1e-6;
+  const double max_y = static_cast<double>(origin_gy + ny) * resolution - 1e-6;
   const double min_z = static_cast<double>(origin_gz) * resolution;
-  const double max_z =
-      static_cast<double>(origin_gz + nz) * resolution - 1e-6;
+  const double max_z = static_cast<double>(origin_gz + nz) * resolution - 1e-6;
 
   auto clipAxis = [&](double s, double d, double lo, double hi) -> bool {
     if (std::abs(d) < 1e-9) {
@@ -132,19 +128,18 @@ void castRayDDA(
                       origin_gz, origin_gz + nz - 1);
 
   const int gx_end =
-      std::clamp(static_cast<int>(std::floor(p1x * inv_resolution)),
-                 origin_gx, origin_gx + nx - 1);
+      std::clamp(static_cast<int>(std::floor(p1x * inv_resolution)), origin_gx,
+                 origin_gx + nx - 1);
   const int gy_end =
-      std::clamp(static_cast<int>(std::floor(p1y * inv_resolution)),
-                 origin_gy, origin_gy + ny - 1);
+      std::clamp(static_cast<int>(std::floor(p1y * inv_resolution)), origin_gy,
+                 origin_gy + ny - 1);
   const int gz_end =
-      std::clamp(static_cast<int>(std::floor(p1z * inv_resolution)),
-                 origin_gz, origin_gz + nz - 1);
+      std::clamp(static_cast<int>(std::floor(p1z * inv_resolution)), origin_gz,
+                 origin_gz + nz - 1);
 
   if (!has_endpoint_hit) {
-    const size_t end_vidx =
-        colIndex(gx_end, gy_end) * static_cast<size_t>(nz) +
-        static_cast<size_t>(wrapCoord(gz_end, nz));
+    const size_t end_vidx = colIndex(gx_end, gy_end) * static_cast<size_t>(nz) +
+                            static_cast<size_t>(wrapCoord(gz_end, nz));
     if (last_miss_frame[end_vidx] == ctx.frame_id ||
         last_hit_frame[end_vidx] == ctx.frame_id) {
       return;
@@ -159,15 +154,15 @@ void castRayDDA(
   const double t_delta_y = (step_y != 0) ? (resolution / std::abs(dy)) : 1e30;
   const double t_delta_z = (step_z != 0) ? (resolution / std::abs(dz)) : 1e30;
 
-  double t_max_x =
-      (step_x != 0) ? (((step_x > 0 ? (gx + 1) : gx) * resolution - sx) / dx)
-                    : 1e30;
-  double t_max_y =
-      (step_y != 0) ? (((step_y > 0 ? (gy + 1) : gy) * resolution - sy) / dy)
-                    : 1e30;
-  double t_max_z =
-      (step_z != 0) ? (((step_z > 0 ? (gz + 1) : gz) * resolution - sz) / dz)
-                    : 1e30;
+  double t_max_x = (step_x != 0)
+                       ? (((step_x > 0 ? (gx + 1) : gx) * resolution - sx) / dx)
+                       : 1e30;
+  double t_max_y = (step_y != 0)
+                       ? (((step_y > 0 ? (gy + 1) : gy) * resolution - sy) / dy)
+                       : 1e30;
+  double t_max_z = (step_z != 0)
+                       ? (((step_z > 0 ? (gz + 1) : gz) * resolution - sz) / dz)
+                       : 1e30;
 
   int wx = wrapCoord(gx, nx);
   int wy = wrapCoord(gy, ny);
@@ -198,8 +193,8 @@ void castRayDDA(
         last_miss_time[vidx] = cur_time_rel;
         const int16_t prev = log_odds[vidx];
         if (prev > cfg.l_min) {
-          const int16_t next = static_cast<int16_t>(
-              std::max<int>(cfg.l_min, static_cast<int>(prev) - cfg.l_miss_ray));
+          const int16_t next = static_cast<int16_t>(std::max<int>(
+              cfg.l_min, static_cast<int>(prev) - cfg.l_miss_ray));
           log_odds[vidx] = next;
           if (prev >= cfg.l_occ_thresh && next < cfg.l_occ_thresh &&
               col_occ_count[cidx] > 0) {
@@ -253,13 +248,13 @@ void castRayDDA(
   }
 }
 
-void clearDynamicObstaclesAngular(
-  const RayVisibilityContext & ctx, const RayVisibilityConfig & cfg,
-  double sx, double sy, double sz, double r_z, float cur_time_rel)
-{
+void clearDynamicObstaclesAngular(const RayVisibilityContext &ctx,
+                                  const RayVisibilityConfig &cfg, double sx,
+                                  double sy, double sz, double r_z,
+                                  float cur_time_rel) {
   if (!ctx.log_odds || !ctx.last_hit_frame || !ctx.last_hit_time ||
-    !ctx.last_miss_time || !ctx.col_occ_count || !ctx.wz_lut ||
-    !ctx.z_world_lut || !ctx.bin_max_range) {
+      !ctx.last_miss_time || !ctx.col_occ_count || !ctx.wz_lut ||
+      !ctx.z_world_lut || !ctx.bin_max_range) {
     return;
   }
   const int nx = ctx.nx;
@@ -271,14 +266,14 @@ void clearDynamicObstaclesAngular(
   const double resolution = ctx.resolution;
   const double inv_resolution = ctx.inv_resolution;
   const uint32_t frame_id = ctx.frame_id;
-  auto & log_odds = *ctx.log_odds;
-  auto & last_hit_frame = *ctx.last_hit_frame;
-  auto & last_hit_time = *ctx.last_hit_time;
-  auto & last_miss_time = *ctx.last_miss_time;
-  auto & col_occ_count = *ctx.col_occ_count;
-  auto & wz_lut = *ctx.wz_lut;
-  auto & z_world_lut = *ctx.z_world_lut;
-  auto & bin_max_range = *ctx.bin_max_range;
+  auto &log_odds = *ctx.log_odds;
+  auto &last_hit_frame = *ctx.last_hit_frame;
+  auto &last_hit_time = *ctx.last_hit_time;
+  auto &last_miss_time = *ctx.last_miss_time;
+  auto &col_occ_count = *ctx.col_occ_count;
+  auto &wz_lut = *ctx.wz_lut;
+  auto &z_world_lut = *ctx.z_world_lut;
+  auto &bin_max_range = *ctx.bin_max_range;
   constexpr int kAzBins = 360;
   constexpr int kElBins = 45;
   constexpr double kElMinDeg = -30.0;
@@ -384,5 +379,5 @@ void clearDynamicObstaclesAngular(
   }
 }
 
-}  // namespace core
-}  // namespace rog_terrain_perception
+} // namespace core
+} // namespace rog_terrain_perception

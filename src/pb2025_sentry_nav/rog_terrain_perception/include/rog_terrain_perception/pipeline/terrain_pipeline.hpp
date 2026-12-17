@@ -8,16 +8,14 @@
 
 #include "rog_terrain_perception/config/terrain_config.hpp"
 #include "rog_terrain_perception/core/sliding_voxel_map.hpp"
+#include "rog_terrain_perception/semantics/overhead_memory.hpp"
 #include "rog_terrain_perception/types/perception_types.hpp"
 #include "rog_terrain_perception/types/semantic_types.hpp"
 
-namespace rog_terrain_perception
-{
-namespace pipeline
-{
+namespace rog_terrain_perception {
+namespace pipeline {
 
-struct TerrainPipelineInput
-{
+struct TerrainPipelineInput {
   std::vector<Eigen::Vector3d> points_odom;
   bool have_sensor_origin{false};
   double sx{0.0}, sy{0.0}, sz{0.0};
@@ -28,14 +26,16 @@ struct TerrainPipelineInput
   bool pub_debug{false};
 };
 
-struct TerrainPipelineOutput
-{
+struct TerrainPipelineOutput {
   bool valid{false};
   std::vector<int8_t> terrain_grid;
   std::vector<Eigen::Vector3d> ground_points;
   std::vector<Eigen::Vector3d> obstacle_points;
   std::vector<Eigen::Vector3d> overhead_points;
   std::vector<std::array<float, 4>> debug_points;
+  int overhead_candidates{0};
+  int overhead_components{0};
+  int overhead_component_columns{0};
   double grid_origin_x{0.0};
   double grid_origin_y{0.0};
   double grid_origin_z{0.0};
@@ -46,23 +46,22 @@ struct TerrainPipelineOutput
 
 // ROS-independent terrain pipeline.  It owns the sliding map and all per-frame
 // algorithm buffers, and returns a publishable snapshot.
-class TerrainPipeline
-{
+class TerrainPipeline {
 public:
-  void initialize(const TerrainConfig & config);
+  void initialize(const TerrainConfig &config);
 
-  bool processCloud(
-    const TerrainPipelineInput & input,
-    TerrainPipelineOutput & output);
+  bool processCloud(const TerrainPipelineInput &input,
+                    TerrainPipelineOutput &output);
 
-  int width() const {return map_.nx_;}
-  int height() const {return map_.ny_;}
-  int depth() const {return map_.nz_;}
-  double resolution() const {return map_.resolution_;}
+  int width() const { return map_.nx_; }
+  int height() const { return map_.ny_; }
+  int depth() const { return map_.nz_; }
+  double resolution() const { return map_.resolution_; }
 
 private:
   TerrainConfig config_;
   core::SlidingVoxelMap map_;
+  semantics::OverheadMemory overhead_memory_;
 
   // Angular-bin max-range image (1 deg azimuth x 2 deg elevation)
   static constexpr int kAzBins = 360;
@@ -100,7 +99,7 @@ private:
   double last_publish_sec_{0.0};
 };
 
-}  // namespace pipeline
-}  // namespace rog_terrain_perception
+} // namespace pipeline
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__PIPELINE__TERRAIN_PIPELINE_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__PIPELINE__TERRAIN_PIPELINE_HPP_

@@ -23,6 +23,8 @@ add_executable(rog_terrain_perception_node
   src/rog_terrain_perception_node.cpp
   src/semantics/column_features.cpp
   src/semantics/column_classifier.cpp
+  src/semantics/overhead_components.cpp
+  src/semantics/overhead_memory.cpp
   src/ros/parameter_loader.cpp
   src/pipeline/terrain_pipeline.cpp
   src/core/ground_estimator.cpp
@@ -68,6 +70,8 @@ if(BUILD_TESTING)
     target_sources(test_terrain_core PRIVATE
       src/core/sliding_voxel_map.cpp
       src/semantics/column_features.cpp
+      src/semantics/overhead_components.cpp
+      src/semantics/overhead_memory.cpp
       src/semantics/temporal_filter.cpp
     )
     target_include_directories(test_terrain_core PRIVATE

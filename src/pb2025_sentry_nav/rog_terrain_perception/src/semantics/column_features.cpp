@@ -1,12 +1,9 @@
 #include "rog_terrain_perception/semantics/column_features.hpp"
 
-namespace rog_terrain_perception
-{
-namespace semantics
-{
+namespace rog_terrain_perception {
+namespace semantics {
 
-uint64_t closeVerticalMask(uint64_t mask, int nz, int max_gap_cells)
-{
+uint64_t closeVerticalMask(uint64_t mask, int nz, int max_gap_cells) {
   if (mask == 0 || max_gap_cells <= 0 || nz <= 1) {
     return mask;
   }
@@ -29,5 +26,5 @@ uint64_t closeVerticalMask(uint64_t mask, int nz, int max_gap_cells)
   return closed;
 }
 
-}  // namespace semantics
-}  // namespace rog_terrain_perception
+} // namespace semantics
+} // namespace rog_terrain_perception

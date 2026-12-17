@@ -4,22 +4,24 @@
 #include <Eigen/Dense>
 #include <cstdint>
 
-namespace rog_terrain_perception
-{
+namespace rog_terrain_perception {
 
-struct ColInfo
-{
+struct ColInfo {
   bool valid{false};
   bool has_surface{false};
   bool has_body_obs{false};
   bool has_overhead{false};
+  bool free_overhead_candidate{false};
+  bool free_overhead_component{false};
+  float free_gap_below{0.0f};
   double wx{0.0};
   double wy{0.0};
   double z_low{0.0};
   double z_surf{0.0};
   float col_last_hit_time{0.0f};
   uint64_t occ_mask{0};
-  // occ_mask/known_mask use the local Z window index (bit zi == origin_gz_ + zi).
+  // occ_mask/known_mask use the local Z window index (bit zi == origin_gz_ +
+  // zi).
   uint64_t known_mask{0};
   int known_count{0};
   int occ_count{0};
@@ -33,6 +35,6 @@ struct ColInfo
   Eigen::Vector3d first_overhead_pt{Eigen::Vector3d::Zero()};
 };
 
-}  // namespace rog_terrain_perception
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__TYPES__PERCEPTION_TYPES_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__TYPES__PERCEPTION_TYPES_HPP_

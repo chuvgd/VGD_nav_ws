@@ -5,19 +5,20 @@
 
 #include "rog_terrain_perception/types/semantic_types.hpp"
 
-namespace rog_terrain_perception
-{
-namespace core
-{
+namespace rog_terrain_perception {
+namespace core {
 
-void SlidingVoxelMap::initialize(const TerrainConfig & config)
-{
+void SlidingVoxelMap::initialize(const TerrainConfig &config) {
   config_ = config;
   resolution_ = config_.resolution;
   inv_resolution_ = 1.0 / resolution_;
-  nx_ = std::max(20, static_cast<int>(std::round(config_.window_size_x / resolution_)));
-  ny_ = std::max(20, static_cast<int>(std::round(config_.window_size_y / resolution_)));
-  nz_ = std::clamp(static_cast<int>(std::round(config_.window_size_z / resolution_)), 10, 64);
+  nx_ = std::max(
+      20, static_cast<int>(std::round(config_.window_size_x / resolution_)));
+  ny_ = std::max(
+      20, static_cast<int>(std::round(config_.window_size_y / resolution_)));
+  nz_ = std::clamp(
+      static_cast<int>(std::round(config_.window_size_z / resolution_)), 10,
+      64);
   half_nx_ = nx_ / 2;
   half_ny_ = ny_ / 2;
   window_initialized_ = false;
@@ -43,8 +44,7 @@ void SlidingVoxelMap::initialize(const TerrainConfig & config)
   cols_.resize(total_cols);
 }
 
-size_t SlidingVoxelMap::colIndex(int gx, int gy) const
-{
+size_t SlidingVoxelMap::colIndex(int gx, int gy) const {
 
   const int wx = wrapCoord(gx, nx_);
   const int wy = wrapCoord(gy, ny_);
@@ -52,8 +52,7 @@ size_t SlidingVoxelMap::colIndex(int gx, int gy) const
          static_cast<size_t>(wy);
 }
 
-void SlidingVoxelMap::clearVoxel(int gx, int gy, int gz)
-{
+void SlidingVoxelMap::clearVoxel(int gx, int gy, int gz) {
 
   const int wx = wrapCoord(gx, nx_);
   const int wy = wrapCoord(gy, ny_);
@@ -71,8 +70,7 @@ void SlidingVoxelMap::clearVoxel(int gx, int gy, int gz)
   last_miss_time_[idx] = -1e6f;
 }
 
-void SlidingVoxelMap::clearSelfCylinder(double rx, double ry, double rz)
-{
+void SlidingVoxelMap::clearSelfCylinder(double rx, double ry, double rz) {
 
   const int r_cells =
       static_cast<int>(std::ceil(config_.self_filter_radius * inv_resolution_));
@@ -80,9 +78,10 @@ void SlidingVoxelMap::clearSelfCylinder(double rx, double ry, double rz)
   const int cy = static_cast<int>(std::floor(ry * inv_resolution_));
   const int z_lo = std::max(
       origin_gz_, static_cast<int>(std::floor((rz + 0.05) * inv_resolution_)));
-  const int z_hi = std::min(origin_gz_ + nz_ - 1,
-                            static_cast<int>(std::floor(
-                                (rz + config_.self_filter_height) * inv_resolution_)));
+  const int z_hi =
+      std::min(origin_gz_ + nz_ - 1,
+               static_cast<int>(std::floor((rz + config_.self_filter_height) *
+                                           inv_resolution_)));
   if (z_lo > z_hi) {
     return;
   }
@@ -113,7 +112,8 @@ void SlidingVoxelMap::clearSelfCylinder(double rx, double ry, double rz)
       const size_t base_idx = cidx * static_cast<size_t>(nz_);
       for (int gz = z_lo; gz <= z_hi; ++gz) {
         const size_t vidx = base_idx + static_cast<size_t>(wrapCoord(gz, nz_));
-        if (log_odds_[vidx] >= config_.l_occ_thresh && col_occ_count_[cidx] > 0) {
+        if (log_odds_[vidx] >= config_.l_occ_thresh &&
+            col_occ_count_[cidx] > 0) {
           col_occ_count_[cidx]--;
         }
         if (log_odds_[vidx] > 0) {
@@ -125,8 +125,7 @@ void SlidingVoxelMap::clearSelfCylinder(double rx, double ry, double rz)
   }
 }
 
-void SlidingVoxelMap::slideWindow(int new_gx, int new_gy, int new_gz)
-{
+void SlidingVoxelMap::slideWindow(int new_gx, int new_gy, int new_gz) {
 
   if (!window_initialized_) {
     origin_gx_ = new_gx;
@@ -224,5 +223,5 @@ void SlidingVoxelMap::slideWindow(int new_gx, int new_gy, int new_gz)
   origin_gz_ = new_gz;
 }
 
-}  // namespace core
-}  // namespace rog_terrain_perception
+} // namespace core
+} // namespace rog_terrain_perception

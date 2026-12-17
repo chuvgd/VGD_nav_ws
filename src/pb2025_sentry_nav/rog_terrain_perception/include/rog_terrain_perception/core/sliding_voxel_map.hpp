@@ -7,18 +7,15 @@
 #include "rog_terrain_perception/config/terrain_config.hpp"
 #include "rog_terrain_perception/types/perception_types.hpp"
 
-namespace rog_terrain_perception
-{
-namespace core
-{
+namespace rog_terrain_perception {
+namespace core {
 
 // Robocentric sliding map: geometry, log-odds map evidence, per-column
 // occupancy/temporal state, and map-column snapshots.  The class owns the
 // window and all evidence storage; it has no ROS dependencies.
-class SlidingVoxelMap
-{
+class SlidingVoxelMap {
 public:
-  void initialize(const TerrainConfig & config);
+  void initialize(const TerrainConfig &config);
 
   int nx_{0}, ny_{0}, nz_{0};
   int half_nx_{0}, half_ny_{0};
@@ -51,8 +48,7 @@ public:
   void slideWindow(int new_gx, int new_gy, int new_gz);
 
 private:
-  static inline int wrapCoord(int v, int n)
-  {
+  static inline int wrapCoord(int v, int n) {
     const int r = v % n;
     return r < 0 ? r + n : r;
   }
@@ -60,7 +56,7 @@ private:
   TerrainConfig config_;
 };
 
-}  // namespace core
-}  // namespace rog_terrain_perception
+} // namespace core
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__CORE__SLIDING_VOXEL_MAP_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__CORE__SLIDING_VOXEL_MAP_HPP_

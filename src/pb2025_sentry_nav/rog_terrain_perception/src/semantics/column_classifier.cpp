@@ -6,39 +6,36 @@
 
 #include "rog_terrain_perception/semantics/column_features.hpp"
 
-namespace rog_terrain_perception
-{
-namespace semantics
-{
+namespace rog_terrain_perception {
+namespace semantics {
 
-void classifyColumns(
-  const ColumnProjectionContext & ctx,
-  const ColumnProjectionConfig & cfg,
-  std::vector<ColInfo> & cols)
-{
+void classifyColumns(const ColumnProjectionContext &ctx,
+                     const ColumnProjectionConfig &cfg,
+                     std::vector<ColInfo> &cols) {
   if (!ctx.z_world_lut || !ctx.ground_valid || !ctx.ground_z_smooth) {
     return;
   }
-  const int gap_cells = std::max(
-    0, static_cast<int>(std::lround(cfg.gap_fill / ctx.resolution)));
-  const auto & z_world_lut = *ctx.z_world_lut;
-  const auto & ground_valid = *ctx.ground_valid;
-  const auto & ground_z_smooth = *ctx.ground_z_smooth;
+  const int gap_cells =
+      std::max(0, static_cast<int>(std::lround(cfg.gap_fill / ctx.resolution)));
+  const auto &z_world_lut = *ctx.z_world_lut;
+  const auto &ground_valid = *ctx.ground_valid;
+  const auto &ground_z_smooth = *ctx.ground_z_smooth;
 
   for (int ix = 0; ix < ctx.nx; ++ix) {
-    const size_t row_off = static_cast<size_t>(ix) * static_cast<size_t>(ctx.ny);
+    const size_t row_off =
+        static_cast<size_t>(ix) * static_cast<size_t>(ctx.ny);
     for (int iy = 0; iy < ctx.ny; ++iy) {
       const size_t idx = row_off + static_cast<size_t>(iy);
-      ColInfo & ci = cols[idx];
+      ColInfo &ci = cols[idx];
       if (!ci.valid || ci.occ_mask == 0) {
         continue;
       }
       const bool has_gref = ground_valid[idx] != 0;
-      const double fallback_gz =
-        has_gref ? ground_z_smooth[idx]
-                 : ((ci.z_low >= ctx.r_z + cfg.robot_height)
-                      ? ctx.r_z
-                      : std::min(ci.z_low, ctx.r_z));
+      const double fallback_gz = has_gref
+                                     ? ground_z_smooth[idx]
+                                     : ((ci.z_low >= ctx.r_z + cfg.robot_height)
+                                            ? ctx.r_z
+                                            : std::min(ci.z_low, ctx.r_z));
       if (ci.known_count < cfg.min_observed) {
         // Low-evidence fallback: preserve the previous single-voxel-band
         // classification for columns whose observed voxel count is too low
@@ -49,22 +46,33 @@ void classifyColumns(
           double gx_s = 0.0;
           double gy_s = 0.0;
           if (ix >= 2 && ix + 2 < ctx.nx) {
-            const size_t xp = static_cast<size_t>(ix + 2) * static_cast<size_t>(ctx.ny) + static_cast<size_t>(iy);
-            const size_t xm = static_cast<size_t>(ix - 2) * static_cast<size_t>(ctx.ny) + static_cast<size_t>(iy);
+            const size_t xp =
+                static_cast<size_t>(ix + 2) * static_cast<size_t>(ctx.ny) +
+                static_cast<size_t>(iy);
+            const size_t xm =
+                static_cast<size_t>(ix - 2) * static_cast<size_t>(ctx.ny) +
+                static_cast<size_t>(iy);
             if (ground_valid[xp] && ground_valid[xm] &&
-              std::abs(ground_z_smooth[xp] - fallback_gz) <= cfg.step_height_thresh * 1.5 &&
-              std::abs(ground_z_smooth[xm] - fallback_gz) <= cfg.step_height_thresh * 1.5) {
-              gx_s = (ground_z_smooth[xp] - ground_z_smooth[xm]) / (4.0 * ctx.resolution);
+                std::abs(ground_z_smooth[xp] - fallback_gz) <=
+                    cfg.step_height_thresh * 1.5 &&
+                std::abs(ground_z_smooth[xm] - fallback_gz) <=
+                    cfg.step_height_thresh * 1.5) {
+              gx_s = (ground_z_smooth[xp] - ground_z_smooth[xm]) /
+                     (4.0 * ctx.resolution);
             }
           }
           if (iy >= 2 && iy + 2 < ctx.ny) {
-            const size_t r = static_cast<size_t>(ix) * static_cast<size_t>(ctx.ny);
+            const size_t r =
+                static_cast<size_t>(ix) * static_cast<size_t>(ctx.ny);
             const size_t yp = r + static_cast<size_t>(iy + 2);
             const size_t ym = r + static_cast<size_t>(iy - 2);
             if (ground_valid[yp] && ground_valid[ym] &&
-              std::abs(ground_z_smooth[yp] - fallback_gz) <= cfg.step_height_thresh * 1.5 &&
-              std::abs(ground_z_smooth[ym] - fallback_gz) <= cfg.step_height_thresh * 1.5) {
-              gy_s = (ground_z_smooth[yp] - ground_z_smooth[ym]) / (4.0 * ctx.resolution);
+                std::abs(ground_z_smooth[yp] - fallback_gz) <=
+                    cfg.step_height_thresh * 1.5 &&
+                std::abs(ground_z_smooth[ym] - fallback_gz) <=
+                    cfg.step_height_thresh * 1.5) {
+              gy_s = (ground_z_smooth[yp] - ground_z_smooth[ym]) /
+                     (4.0 * ctx.resolution);
             }
           }
           const double g_tan_sq = gx_s * gx_s + gy_s * gy_s;
@@ -106,9 +114,9 @@ void classifyColumns(
       const int occ_count = __builtin_popcountll(closed);
       const double height_delta = z_high - z_low;
       const double vertical_ratio =
-        height_delta > 1e-6
-          ? (std::max(0, occ_count - 1) * ctx.resolution) / height_delta
-          : 0.0;
+          height_delta > 1e-6
+              ? (std::max(0, occ_count - 1) * ctx.resolution) / height_delta
+              : 0.0;
 
       int max_hole_cells = 0;
       {
@@ -163,14 +171,13 @@ void classifyColumns(
 
       const bool above_robot = z_high > band_hi + 1e-6;
       const bool solid_vertical =
-        (height_delta >= cfg.wall_height_delta_min) &&
-        (vertical_ratio >= cfg.wall_occupancy_ratio_min) &&
-        (max_hole < cfg.robot_height);
-      const bool hollow =
-        (height_delta >= cfg.robot_height) &&
-        (max_hole >= cfg.robot_height) &&
-        (vertical_ratio <= cfg.tunnel_occupancy_ratio_max) &&
-        !solid_vertical;
+          (height_delta >= cfg.wall_height_delta_min) &&
+          (vertical_ratio >= cfg.wall_occupancy_ratio_min) &&
+          (max_hole < cfg.robot_height);
+      const bool hollow = (height_delta >= cfg.robot_height) &&
+                          (max_hole >= cfg.robot_height) &&
+                          (vertical_ratio <= cfg.tunnel_occupancy_ratio_max) &&
+                          !solid_vertical;
 
       bool body = (robot_band_occ > 0) || (solid_vertical && !hollow);
       if (!body && surface_here && above_robot && !hollow) {
@@ -201,5 +208,5 @@ void classifyColumns(
   }
 }
 
-}  // namespace semantics
-}  // namespace rog_terrain_perception
+} // namespace semantics
+} // namespace rog_terrain_perception

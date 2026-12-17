@@ -10,17 +10,16 @@
 #include <vector>
 
 #include "nav_msgs/msg/occupancy_grid.hpp"
+#include "rclcpp/rclcpp.hpp"
 #include "rog_terrain_perception/config/terrain_config.hpp"
 #include "rog_terrain_perception/pipeline/terrain_pipeline.hpp"
 #include "rog_terrain_perception/types/perception_types.hpp"
 #include "rog_terrain_perception/types/semantic_types.hpp"
-#include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/point_cloud2.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 
 namespace rog_terrain_perception {
-
 
 class RogTerrainPerceptionNode : public rclcpp::Node {
 public:
@@ -28,11 +27,9 @@ public:
       const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
 
 private:
-
   void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void publishOutput(
-    const rclcpp::Time &stamp, double r_z,
-    const pipeline::TerrainPipelineOutput & out);
+  void publishOutput(const rclcpp::Time &stamp, double r_z,
+                     const pipeline::TerrainPipelineOutput &out);
   // Runtime parameter snapshot; populated from ROS2/YAML by parameter_loader.
   TerrainConfig config_;
 

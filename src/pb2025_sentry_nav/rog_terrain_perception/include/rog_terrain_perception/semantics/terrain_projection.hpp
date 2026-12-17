@@ -8,13 +8,10 @@
 #include "rog_terrain_perception/types/perception_types.hpp"
 #include "rog_terrain_perception/types/semantic_types.hpp"
 
-namespace rog_terrain_perception
-{
-namespace semantics
-{
+namespace rog_terrain_perception {
+namespace semantics {
 
-struct TerrainProjectionContext
-{
+struct TerrainProjectionContext {
   int nx{0};
   int ny{0};
   int origin_gx{0};
@@ -28,25 +25,25 @@ struct TerrainProjectionContext
   bool pub_overhead{false};
   bool pub_debug{false};
 
-  const std::vector<ColInfo> * cols{nullptr};
-  const std::vector<uint8_t> * active_obs_grid{nullptr};
-  const std::vector<uint8_t> * obs_sem{nullptr};
-  const std::vector<float> * obs_z{nullptr};
-  const std::vector<uint8_t> * ov_active{nullptr};
-  const std::vector<float> * ov_z{nullptr};
+  const std::vector<ColInfo> *cols{nullptr};
+  const std::vector<uint8_t> *active_obs_grid{nullptr};
+  const std::vector<uint8_t> *obs_sem{nullptr};
+  const std::vector<float> *obs_z{nullptr};
+  const std::vector<uint8_t> *ov_active{nullptr};
+  const std::vector<float> *ov_z{nullptr};
 
-  std::vector<int8_t> * terrain_grid{nullptr};
-  std::vector<Eigen::Vector3d> * ground_pts{nullptr};
-  std::vector<Eigen::Vector3d> * obs_pts{nullptr};
-  std::vector<Eigen::Vector3d> * overhead_pts{nullptr};
-  std::vector<std::array<float, 4>> * debug_pts{nullptr};
+  std::vector<int8_t> *terrain_grid{nullptr};
+  std::vector<Eigen::Vector3d> *ground_pts{nullptr};
+  std::vector<Eigen::Vector3d> *obs_pts{nullptr};
+  std::vector<Eigen::Vector3d> *overhead_pts{nullptr};
+  std::vector<std::array<float, 4>> *debug_pts{nullptr};
 };
 
 // Build the 2D lethal-only OccupancyGrid buffer and the optional point clouds
 // from the post-hysteresis temporal state.  No ROS message construction here.
-void projectTerrain(const TerrainProjectionContext & ctx);
+void projectTerrain(const TerrainProjectionContext &ctx);
 
-}  // namespace semantics
-}  // namespace rog_terrain_perception
+} // namespace semantics
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__SEMANTICS__TERRAIN_PROJECTION_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__SEMANTICS__TERRAIN_PROJECTION_HPP_

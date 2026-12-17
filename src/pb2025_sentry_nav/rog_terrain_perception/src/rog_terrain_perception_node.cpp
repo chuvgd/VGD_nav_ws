@@ -1,11 +1,11 @@
 #include "rog_terrain_perception/rog_terrain_perception_node.hpp"
 
-#include "rog_terrain_perception/semantics/column_features.hpp"
-#include "rog_terrain_perception/semantics/column_classifier.hpp"
-#include "rog_terrain_perception/ros/parameter_loader.hpp"
 #include "rog_terrain_perception/core/ground_estimator.hpp"
 #include "rog_terrain_perception/core/ray_visibility.hpp"
 #include "rog_terrain_perception/pipeline/terrain_pipeline.hpp"
+#include "rog_terrain_perception/ros/parameter_loader.hpp"
+#include "rog_terrain_perception/semantics/column_classifier.hpp"
+#include "rog_terrain_perception/semantics/column_features.hpp"
 #include "rog_terrain_perception/semantics/slope_drop.hpp"
 #include "rog_terrain_perception/semantics/temporal_filter.hpp"
 #include "rog_terrain_perception/semantics/terrain_projection.hpp"
@@ -82,9 +82,9 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   RCLCPP_INFO(get_logger(),
               "RogTerrainPerceptionNode V2 (event-driven) started: cloud=%s "
               "odom=%s grid=%dx%dx%d (res=%.2fm, z_margin=%.2fm)",
-              config_.cloud_topic.c_str(), config_.odom_frame.c_str(), pipeline_.width(),
-              pipeline_.height(), pipeline_.depth(), pipeline_.resolution(),
-              config_.z_lower_margin);
+              config_.cloud_topic.c_str(), config_.odom_frame.c_str(),
+              pipeline_.width(), pipeline_.height(), pipeline_.depth(),
+              pipeline_.resolution(), config_.z_lower_margin);
 }
 
 void RogTerrainPerceptionNode::cloudCallback(
@@ -92,7 +92,6 @@ void RogTerrainPerceptionNode::cloudCallback(
   if (!msg || msg->data.empty() || msg->point_step == 0) {
     return;
   }
-
 
   // Strict TF lookup: do NOT fall back to TimePointZero or (0,0,0)
   tf2::Transform cloud_to_odom;
@@ -106,8 +105,8 @@ void RogTerrainPerceptionNode::cloudCallback(
     } catch (const tf2::TransformException &ex) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                            "Dropping cloud: failed TF %s -> %s: %s",
-                           config_.odom_frame.c_str(), msg->header.frame_id.c_str(),
-                           ex.what());
+                           config_.odom_frame.c_str(),
+                           msg->header.frame_id.c_str(), ex.what());
       return;
     }
   }
@@ -123,7 +122,8 @@ void RogTerrainPerceptionNode::cloudCallback(
   } catch (const tf2::TransformException &ex) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                          "Dropping cloud: failed TF %s -> %s: %s",
-                         config_.odom_frame.c_str(), config_.robot_frame.c_str(), ex.what());
+                         config_.odom_frame.c_str(),
+                         config_.robot_frame.c_str(), ex.what());
     return;
   }
 
@@ -149,7 +149,8 @@ void RogTerrainPerceptionNode::cloudCallback(
       (cloud_stamp.nanoseconds() > 0) ? cloud_stamp : this->get_clock()->now();
 
   std::vector<Eigen::Vector3d> points;
-  points.reserve(static_cast<size_t>(msg->width) * static_cast<size_t>(msg->height));
+  points.reserve(static_cast<size_t>(msg->width) *
+                 static_cast<size_t>(msg->height));
   const bool need_transform = (msg->header.frame_id != config_.odom_frame);
   sensor_msgs::PointCloud2ConstIterator<float> iter_x(*msg, "x");
   sensor_msgs::PointCloud2ConstIterator<float> iter_y(*msg, "y");
@@ -193,16 +194,19 @@ void RogTerrainPerceptionNode::cloudCallback(
   }
 }
 
-
 void RogTerrainPerceptionNode::publishOutput(
-  const rclcpp::Time &stamp, double r_z,
-  const pipeline::TerrainPipelineOutput & out) {
+    const rclcpp::Time &stamp, double r_z,
+    const pipeline::TerrainPipelineOutput &out) {
   const double resolution_ = out.resolution;
   const int nx_ = out.width;
   const int ny_ = out.height;
   const double grid_origin_x = out.grid_origin_x;
   const double grid_origin_y = out.grid_origin_y;
   const bool pub_debug = (layer_type_pub_->get_subscription_count() > 0);
+  RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 2000,
+                        "overhead components: candidates=%d component_cols=%d",
+                        out.overhead_candidates,
+                        out.overhead_component_columns);
   const bool pub_ground = (ground_pub_->get_subscription_count() > 0);
   const bool pub_overhead = (overhead_pub_->get_subscription_count() > 0);
   // 1. Publish atomic OccupancyGrid for RogTerrainLayer

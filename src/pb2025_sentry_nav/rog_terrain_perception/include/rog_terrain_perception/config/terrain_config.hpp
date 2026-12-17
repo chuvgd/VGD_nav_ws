@@ -3,13 +3,11 @@
 
 #include <string>
 
-namespace rog_terrain_perception
-{
+namespace rog_terrain_perception {
 
 // Runtime snapshot for the P1 column projection.  This is a plain C++ struct:
 // ROS2 parameters/YAML are loaded by ros/parameter_loader and copied here.
-struct ColumnProjectionConfig
-{
+struct ColumnProjectionConfig {
   double gap_fill{0.15};
   int min_observed{2};
   double min_clearance{0.10};
@@ -23,8 +21,7 @@ struct ColumnProjectionConfig
 // Complete runtime parameter snapshot for the perception pipeline.  ROS2
 // parameter names stay flat in the YAML; ros/parameter_loader is the only
 // place that reads them.
-struct TerrainConfig
-{
+struct TerrainConfig {
   std::string cloud_topic{"registered_scan"};
   std::string odom_frame{"odom"};
   std::string sensor_frame{"front_mid360"};
@@ -69,10 +66,17 @@ struct TerrainConfig
   double self_filter_radius{0.50};
   double self_filter_height{0.65};
   bool enable_raycasting{true};
+  bool free_space_overhead{true};
+  int overhead_min_component_cells{3};
+  double overhead_z_tolerance{0.15};
+  double overhead_clearance_margin{0.05};
+  bool overhead_memory{true};
+  int overhead_memory_min_views{2};
+  double overhead_memory_lifetime{300.0};
 
   ColumnProjectionConfig column;
 };
 
-}  // namespace rog_terrain_perception
+} // namespace rog_terrain_perception
 
-#endif  // ROG_TERRAIN_PERCEPTION__CONFIG__TERRAIN_CONFIG_HPP_
+#endif // ROG_TERRAIN_PERCEPTION__CONFIG__TERRAIN_CONFIG_HPP_

@@ -137,6 +137,13 @@ rog_terrain_perception:
     angular_clear_min_age: 0.40
     min_clearance: 0.10
     robot_height: 0.235
+    free_space_overhead: true
+    overhead_min_component_cells: 3
+    overhead_z_tolerance: 0.15
+    overhead_clearance_margin: 0.05
+    overhead_memory: true
+    overhead_memory_min_views: 2
+    overhead_memory_lifetime: 300.0
     overhead_max_height: 1.20
     max_slope_deg: 19.5                            # ×1.15 后有效约 22.2°，用于把 23° 高台坡判为 STEEP
     step_height_thresh: 0.11
