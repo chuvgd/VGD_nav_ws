@@ -64,7 +64,7 @@ install(
   DESTINATION include
 )
 
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_terrain_core.cpp")
   ament_add_gtest(test_terrain_core test/test_terrain_core.cpp)
   if(TARGET test_terrain_core)
     target_sources(test_terrain_core PRIVATE

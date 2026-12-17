@@ -179,11 +179,13 @@ void classifyColumns(const ColumnProjectionContext &ctx,
                           (vertical_ratio <= cfg.tunnel_occupancy_ratio_max) &&
                           !solid_vertical;
 
-      bool body = (robot_band_occ > 0) || (solid_vertical && !hollow);
-      if (!body && surface_here && above_robot && !hollow) {
-        body = true;
-      }
+      const bool band_body = robot_band_occ > 0;
+      const bool solid_body = solid_vertical && !hollow;
+      const bool surface_body =
+          !band_body && !solid_body && surface_here && above_robot && !hollow;
+      const bool body = band_body || solid_body || surface_body;
       const bool overhead = !body && above_robot;
+      ci.body_from_solid = solid_body;
 
       ci.occ_count = occ_count;
       ci.z_high = z_high;

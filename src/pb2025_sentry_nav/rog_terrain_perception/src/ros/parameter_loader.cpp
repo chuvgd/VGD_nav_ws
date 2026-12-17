@@ -60,8 +60,8 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       node.declare_parameter<double>("min_clearance", cfg.min_clearance);
   cfg.robot_height =
       node.declare_parameter<double>("robot_height", cfg.robot_height);
-  cfg.overhead_max_height = node.declare_parameter<double>(
-      "overhead_max_height", cfg.overhead_max_height);
+  cfg.overhead.max_height = node.declare_parameter<double>(
+      "overhead_max_height", cfg.overhead.max_height);
   cfg.max_slope_deg =
       node.declare_parameter<double>("max_slope_deg", cfg.max_slope_deg);
   cfg.step_height_thresh = node.declare_parameter<double>(
@@ -84,20 +84,34 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       "self_filter_height", cfg.self_filter_height);
   cfg.enable_raycasting =
       node.declare_parameter<bool>("enable_raycasting", cfg.enable_raycasting);
-  cfg.free_space_overhead = node.declare_parameter<bool>(
-      "free_space_overhead", cfg.free_space_overhead);
-  cfg.overhead_min_component_cells = node.declare_parameter<int>(
-      "overhead_min_component_cells", cfg.overhead_min_component_cells);
-  cfg.overhead_z_tolerance = node.declare_parameter<double>(
-      "overhead_z_tolerance", cfg.overhead_z_tolerance);
-  cfg.overhead_clearance_margin = node.declare_parameter<double>(
-      "overhead_clearance_margin", cfg.overhead_clearance_margin);
-  cfg.overhead_memory =
-      node.declare_parameter<bool>("overhead_memory", cfg.overhead_memory);
-  cfg.overhead_memory_min_views = node.declare_parameter<int>(
-      "overhead_memory_min_views", cfg.overhead_memory_min_views);
-  cfg.overhead_memory_lifetime = node.declare_parameter<double>(
-      "overhead_memory_lifetime", cfg.overhead_memory_lifetime);
+  cfg.overhead.free_space = node.declare_parameter<bool>(
+      "free_space_overhead", cfg.overhead.free_space);
+  cfg.overhead.robot_ground = node.declare_parameter<bool>(
+      "overhead_robot_ground_reference", cfg.overhead.robot_ground);
+  cfg.overhead.robot_ground_radius = node.declare_parameter<double>(
+      "overhead_robot_ground_radius", cfg.overhead.robot_ground_radius);
+  cfg.overhead.robot_ground_clearance_margin =
+      node.declare_parameter<double>(
+          "overhead_robot_ground_clearance_margin",
+          cfg.overhead.robot_ground_clearance_margin);
+  cfg.overhead.robot_ground_min_component_cells =
+      node.declare_parameter<int>("overhead_robot_ground_min_component_cells",
+                                  cfg.overhead.robot_ground_min_component_cells);
+  cfg.overhead.min_component_cells = node.declare_parameter<int>(
+      "overhead_min_component_cells", cfg.overhead.min_component_cells);
+  cfg.overhead.z_tolerance = node.declare_parameter<double>(
+      "overhead_z_tolerance", cfg.overhead.z_tolerance);
+  cfg.overhead.clearance_margin = node.declare_parameter<double>(
+      "overhead_clearance_margin", cfg.overhead.clearance_margin);
+  cfg.overhead.memory =
+      node.declare_parameter<bool>("overhead_memory", cfg.overhead.memory);
+  cfg.overhead.memory_min_views = node.declare_parameter<int>(
+      "overhead_memory_min_views", cfg.overhead.memory_min_views);
+  cfg.overhead.memory_min_component_cells = node.declare_parameter<int>(
+      "overhead_memory_min_component_cells",
+      cfg.overhead.memory_min_component_cells);
+  cfg.overhead.memory_lifetime = node.declare_parameter<double>(
+      "overhead_memory_lifetime", cfg.overhead.memory_lifetime);
 
   cfg.column.gap_fill =
       node.declare_parameter<double>("column_gap_fill", cfg.column.gap_fill);

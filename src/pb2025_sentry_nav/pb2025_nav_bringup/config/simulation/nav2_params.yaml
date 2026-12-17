@@ -138,11 +138,16 @@ rog_terrain_perception:
     min_clearance: 0.10
     robot_height: 0.235
     free_space_overhead: true
+    overhead_robot_ground_reference: true
+    overhead_robot_ground_radius: 0.30
+    overhead_robot_ground_clearance_margin: 0.0
+    overhead_robot_ground_min_component_cells: 1
     overhead_min_component_cells: 3
     overhead_z_tolerance: 0.15
     overhead_clearance_margin: 0.05
     overhead_memory: true
     overhead_memory_min_views: 2
+    overhead_memory_min_component_cells: 1
     overhead_memory_lifetime: 300.0
     overhead_max_height: 1.20
     max_slope_deg: 19.5                            # ×1.15 后有效约 22.2°，用于把 23° 高台坡判为 STEEP
@@ -495,7 +500,7 @@ global_costmap:
         enabled: true
         terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
         transform_tolerance: 0.25
-        max_data_range: 12.0
+        max_data_range: 5.5
         observation_timeout: 2.0
         footprint_clearing_enabled: true
       static_layer:

@@ -18,6 +18,30 @@ struct ColumnProjectionConfig {
   double tunnel_occupancy_ratio_max{0.60};
 };
 
+// Runtime parameters of the overhead-structure subsystem (free-space
+// components, robot-ground floating runs and cross-view memory).  Keeping
+// these together makes the pipeline wiring and the tests much less scattered;
+// the ROS parameter names in YAML stay flat for compatibility.
+struct OverheadConfig {
+  bool free_space{true};
+  bool robot_ground{false};
+  double robot_ground_radius{0.30};
+  double robot_ground_clearance_margin{0.0};
+  int robot_ground_min_component_cells{1};
+  int min_component_cells{3};
+  double z_tolerance{0.15};
+  double clearance_margin{0.05};
+  bool memory{true};
+  int memory_min_views{2};
+  // A remembered structure already has cross-view confirmation, so its
+  // component may be a single column (thin beam seen end-on).
+  int memory_min_component_cells{1};
+  double memory_lifetime{300.0};
+  // Kept declared for ROS parameter compatibility; the current stages do not
+  // use a fixed overhead height cap.
+  double max_height{1.20};
+};
+
 // Complete runtime parameter snapshot for the perception pipeline.  ROS2
 // parameter names stay flat in the YAML; ros/parameter_loader is the only
 // place that reads them.
@@ -54,7 +78,6 @@ struct TerrainConfig {
 
   double min_clearance{0.10};
   double robot_height{0.235};
-  double overhead_max_height{1.20};
   double max_slope_deg{22.0};
   double step_height_thresh{0.11};
   double max_drop_height{0.14};
@@ -66,13 +89,7 @@ struct TerrainConfig {
   double self_filter_radius{0.50};
   double self_filter_height{0.65};
   bool enable_raycasting{true};
-  bool free_space_overhead{true};
-  int overhead_min_component_cells{3};
-  double overhead_z_tolerance{0.15};
-  double overhead_clearance_margin{0.05};
-  bool overhead_memory{true};
-  int overhead_memory_min_views{2};
-  double overhead_memory_lifetime{300.0};
+  OverheadConfig overhead;
 
   ColumnProjectionConfig column;
 };

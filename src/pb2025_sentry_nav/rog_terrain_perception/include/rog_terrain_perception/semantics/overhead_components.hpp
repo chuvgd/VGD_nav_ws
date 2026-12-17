@@ -21,6 +21,15 @@ struct OverheadComponentConfig {
   double robot_height{0.235};
   double min_clearance{0.10};
   double gap_fill{0.15};
+  // Alternative clearance reference from the robot's current ground.  Only
+  // used for the lowest occupied run of a column (no occupied support below).
+  bool use_robot_ground{false};
+  double robot_ground_clearance_margin{0.0};
+  // A run that only passes the robot-ground (unknown-below) test may be an
+  // isolated 1-2 cell beam segment on a thin horizontal structure.  Its own
+  // structural test is stronger than a lone candidate, so it may use a
+  // smaller component requirement than the known-free pass.
+  int robot_ground_min_component_cells{1};
 };
 
 struct OverheadComponentContext {
@@ -29,6 +38,8 @@ struct OverheadComponentContext {
   int nz{0};
   double resolution{0.05};
   const std::vector<double> *z_world_lut{nullptr};
+  bool has_robot_ground{false};
+  double robot_ground_z{0.0};
 };
 
 // Promote P1 BODY columns that are actually a high structural component with

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "rog_terrain_perception/core/ground_estimator.hpp"
 #include "rog_terrain_perception/core/ray_visibility.hpp"
@@ -278,22 +279,12 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const size_t nz_sz = static_cast<size_t>(nz_);
   const size_t total_cols = static_cast<size_t>(nx_) * ny_sz;
 
+  // Every per-column field (including the first-body/overhead points) is
+  // per-frame evidence.  Resetting the whole struct prevents a previous
+  // frame's BODY/overhead point from leaking into this frame when the column
+  // is not reclassified.
   for (size_t i = 0; i < total_cols; ++i) {
-    cols_[i].valid = false;
-    cols_[i].has_surface = false;
-    cols_[i].has_body_obs = false;
-    cols_[i].has_overhead = false;
-    cols_[i].col_last_hit_time = 0.0f;
-    cols_[i].occ_mask = 0;
-    cols_[i].known_mask = 0;
-    cols_[i].known_count = 0;
-    cols_[i].occ_count = 0;
-    cols_[i].z_high = 0.0;
-    cols_[i].height_delta = 0.0;
-    cols_[i].vertical_occ_ratio = 0.0;
-    cols_[i].max_hole = 0.0;
-    cols_[i].robot_band_occ = 0;
-    cols_[i].robot_band_known = 0;
+    cols_[i] = ColInfo{};
   }
 
   // Stage 1: Split temporal decay (ground slow, elevated body faster) +
@@ -411,6 +402,53 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   ground_ctx.last_miss_time = &last_miss_time_;
   core::estimateGround(ground_ctx, ground_z_, ground_z_smooth_, ground_valid_,
                        ground_gap_dist_, bfs_queue_);
+  for (size_t i = 0; i < total_cols; ++i) {
+    cols_[i].ground_z = ground_valid_[i]
+                            ? ground_z_smooth_[i]
+                            : std::numeric_limits<double>::quiet_NaN();
+  }
+
+  // Current floor under the robot: robust average of nearby valid ground.
+  // Used only by the optional floating-run structural test.
+  double robot_ground_z = 0.0;
+  bool has_robot_ground = false;
+  {
+    const double g_radius =
+        std::max(0.05, config_.overhead.robot_ground_radius);
+    const int g_rad_cells =
+        static_cast<int>(std::ceil(g_radius * inv_resolution_));
+    const int rix = static_cast<int>(std::floor(r_x * inv_resolution_)) -
+                    origin_gx_;
+    const int riy = static_cast<int>(std::floor(r_y * inv_resolution_)) -
+                    origin_gy_;
+    double sum_g = 0.0;
+    int cnt_g = 0;
+    for (int dx = -g_rad_cells; dx <= g_rad_cells; ++dx) {
+      const int ix = rix + dx;
+      if (ix < 0 || ix >= nx_) {
+        continue;
+      }
+      for (int dy = -g_rad_cells; dy <= g_rad_cells; ++dy) {
+        const int iy = riy + dy;
+        if (iy < 0 || iy >= ny_) {
+          continue;
+        }
+        if (dx * dx + dy * dy > g_rad_cells * g_rad_cells) {
+          continue;
+        }
+        const size_t idx = static_cast<size_t>(ix) * ny_sz +
+                           static_cast<size_t>(iy);
+        if (ground_valid_[idx]) {
+          sum_g += ground_z_smooth_[idx];
+          ++cnt_g;
+        }
+      }
+    }
+    if (cnt_g > 0) {
+      robot_ground_z = sum_g / static_cast<double>(cnt_g);
+      has_robot_ground = true;
+    }
+  }
 
   // Stage 2.01: Column-level 2D passability projection (semantics module).
   {
@@ -436,11 +474,18 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
     ctx.nz = nz_;
     ctx.resolution = resolution_;
     ctx.z_world_lut = &z_world_lut_;
+    ctx.has_robot_ground = has_robot_ground;
+    ctx.robot_ground_z = robot_ground_z;
     semantics::OverheadComponentConfig cfg;
-    cfg.enabled = config_.free_space_overhead;
-    cfg.min_component_cells = config_.overhead_min_component_cells;
-    cfg.z_tolerance = config_.overhead_z_tolerance;
-    cfg.clearance_margin = config_.overhead_clearance_margin;
+    cfg.enabled = config_.overhead.free_space;
+    cfg.use_robot_ground = config_.overhead.robot_ground;
+    cfg.robot_ground_clearance_margin =
+        config_.overhead.robot_ground_clearance_margin;
+    cfg.robot_ground_min_component_cells =
+        config_.overhead.robot_ground_min_component_cells;
+    cfg.min_component_cells = config_.overhead.min_component_cells;
+    cfg.z_tolerance = config_.overhead.z_tolerance;
+    cfg.clearance_margin = config_.overhead.clearance_margin;
     cfg.robot_height = config_.robot_height;
     cfg.min_clearance = config_.min_clearance;
     cfg.gap_fill = config_.column.gap_fill;
@@ -458,19 +503,23 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
     ctx.nz = nz_;
     ctx.origin_gx = origin_gx_;
     ctx.origin_gy = origin_gy_;
+    ctx.origin_gz = origin_gz_;
     ctx.resolution = resolution_;
     ctx.stamp_sec = input.stamp_sec;
     ctx.z_world_lut = &z_world_lut_;
     semantics::OverheadMemoryConfig cfg;
-    cfg.enabled = config_.overhead_memory;
-    cfg.min_views = config_.overhead_memory_min_views;
-    cfg.min_component_cells = config_.overhead_min_component_cells;
-    cfg.z_tolerance = config_.overhead_z_tolerance;
-    cfg.lifetime_sec = config_.overhead_memory_lifetime;
+    cfg.enabled = config_.overhead.memory;
+    cfg.use_slope_guard = config_.overhead.robot_ground;
+    cfg.max_surface_slope =
+        std::tan(config_.max_slope_deg * M_PI / 180.0) * 1.15;
+    cfg.min_views = config_.overhead.memory_min_views;
+    cfg.min_component_cells = config_.overhead.memory_min_component_cells;
+    cfg.z_tolerance = config_.overhead.z_tolerance;
+    cfg.lifetime_sec = config_.overhead.memory_lifetime;
     overhead_memory_.apply(ctx, cfg, cols_);
   }
   {
-    int candidates = 0, comps = 0, comp_cols = 0;
+    int candidates = 0, comp_cols = 0;
     for (const auto &ci : cols_) {
       if (!ci.valid)
         continue;
@@ -479,10 +528,8 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
       if (ci.free_overhead_component)
         ++comp_cols;
     }
-    // Number of component seeds is not tracked separately; report columns.
     output.overhead_candidates = candidates;
     output.overhead_component_columns = comp_cols;
-    output.overhead_components = comps;
   }
 
   // Stage 2.2: Morphological denoising of BODY_OBSTACLE (drop isolated

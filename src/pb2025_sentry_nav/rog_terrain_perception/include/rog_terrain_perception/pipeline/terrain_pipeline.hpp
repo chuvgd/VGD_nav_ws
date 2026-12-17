@@ -34,7 +34,6 @@ struct TerrainPipelineOutput {
   std::vector<Eigen::Vector3d> overhead_points;
   std::vector<std::array<float, 4>> debug_points;
   int overhead_candidates{0};
-  int overhead_components{0};
   int overhead_component_columns{0};
   double grid_origin_x{0.0};
   double grid_origin_y{0.0};

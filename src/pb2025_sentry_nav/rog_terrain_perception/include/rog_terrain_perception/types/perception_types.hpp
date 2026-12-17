@@ -11,9 +11,12 @@ struct ColInfo {
   bool has_surface{false};
   bool has_body_obs{false};
   bool has_overhead{false};
+  // Lightweight component counters (only used for the DEBUG log).
   bool free_overhead_candidate{false};
   bool free_overhead_component{false};
-  float free_gap_below{0.0f};
+  // Evidence retained by the overhead-memory guards.
+  bool body_from_solid{false};
+  double ground_z{0.0};
   double wx{0.0};
   double wy{0.0};
   double z_low{0.0};
