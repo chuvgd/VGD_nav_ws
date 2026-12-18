@@ -461,8 +461,8 @@ local_costmap:
       global_frame: odom
       robot_base_frame: gimbal_yaw_fake
       rolling_window: true
-      width: 8
-      height: 8
+      width: 5
+      height: 5
       resolution: 0.05
       robot_radius: 0.30
       plugins: ["static_layer", "rog_terrain_layer", "inflation_layer"]
@@ -471,7 +471,7 @@ local_costmap:
         enabled: true
         terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
         transform_tolerance: 0.25
-        max_data_range: 3.5
+        max_data_range: 5.0
         observation_timeout: 2.0
         footprint_clearing_enabled: true
       static_layer:
@@ -500,7 +500,7 @@ global_costmap:
         enabled: true
         terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
         transform_tolerance: 0.25
-        max_data_range: 5.5
+        max_data_range: 10.0
         observation_timeout: 2.0
         footprint_clearing_enabled: true
       static_layer:

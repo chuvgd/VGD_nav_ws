@@ -201,6 +201,16 @@ void classifyColumns(const ColumnProjectionContext &ctx,
       ci.has_body_obs = body;
       ci.has_overhead = overhead;
       if (body) {
+        // A solid/surface Body with no robot-band occupancy was previously
+        // reported at the default ground height, which turned the local
+        // ground/terrain under a high structure into a false low BODY.
+        // Keep the class flags (so slope/STEEP semantics are unchanged) but
+        // report the actual high point of the solid/surface structure.
+        if (!band_body && solid_body) {
+          first_body_z = ci.z_low;
+        } else if (surface_body) {
+          first_body_z = z_surf_new;
+        }
         ci.first_body_pt = Eigen::Vector3d(ci.wx, ci.wy, first_body_z);
       }
       if (overhead) {
