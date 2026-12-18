@@ -90,13 +90,12 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       "overhead_robot_ground_reference", cfg.overhead.robot_ground);
   cfg.overhead.robot_ground_radius = node.declare_parameter<double>(
       "overhead_robot_ground_radius", cfg.overhead.robot_ground_radius);
-  cfg.overhead.robot_ground_clearance_margin =
-      node.declare_parameter<double>(
-          "overhead_robot_ground_clearance_margin",
-          cfg.overhead.robot_ground_clearance_margin);
-  cfg.overhead.robot_ground_min_component_cells =
-      node.declare_parameter<int>("overhead_robot_ground_min_component_cells",
-                                  cfg.overhead.robot_ground_min_component_cells);
+  cfg.overhead.robot_ground_clearance_margin = node.declare_parameter<double>(
+      "overhead_robot_ground_clearance_margin",
+      cfg.overhead.robot_ground_clearance_margin);
+  cfg.overhead.robot_ground_min_component_cells = node.declare_parameter<int>(
+      "overhead_robot_ground_min_component_cells",
+      cfg.overhead.robot_ground_min_component_cells);
   cfg.overhead.min_component_cells = node.declare_parameter<int>(
       "overhead_min_component_cells", cfg.overhead.min_component_cells);
   cfg.overhead.z_tolerance = node.declare_parameter<double>(
@@ -107,9 +106,9 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       node.declare_parameter<bool>("overhead_memory", cfg.overhead.memory);
   cfg.overhead.memory_min_views = node.declare_parameter<int>(
       "overhead_memory_min_views", cfg.overhead.memory_min_views);
-  cfg.overhead.memory_min_component_cells = node.declare_parameter<int>(
-      "overhead_memory_min_component_cells",
-      cfg.overhead.memory_min_component_cells);
+  cfg.overhead.memory_min_component_cells =
+      node.declare_parameter<int>("overhead_memory_min_component_cells",
+                                  cfg.overhead.memory_min_component_cells);
   cfg.overhead.memory_lifetime = node.declare_parameter<double>(
       "overhead_memory_lifetime", cfg.overhead.memory_lifetime);
 

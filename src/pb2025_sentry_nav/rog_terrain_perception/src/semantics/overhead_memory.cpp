@@ -205,9 +205,9 @@ void OverheadMemory::apply(const OverheadMemoryContext &ctx,
           }
         }
         // The base index shifted when records before it were erased.
-        const int erased_before = static_cast<int>(
-            std::count_if(matched.begin(), matched.end(),
-                          [best](int k) { return k < best; }));
+        const int erased_before =
+            static_cast<int>(std::count_if(matched.begin(), matched.end(),
+                                           [best](int k) { return k < best; }));
         list[static_cast<size_t>(best - erased_before)] = std::move(merged);
       } else {
         Record rec;
@@ -272,9 +272,8 @@ void OverheadMemory::apply(const OverheadMemoryContext &ctx,
             if (gy_n < 0 || gy_n >= ctx.ny) {
               continue;
             }
-            const ColInfo &nci =
-                cols[static_cast<size_t>(gx_n) * ctx.ny +
-                     static_cast<size_t>(gy_n)];
+            const ColInfo &nci = cols[static_cast<size_t>(gx_n) * ctx.ny +
+                                      static_cast<size_t>(gy_n)];
             if (!nci.valid || !std::isfinite(nci.ground_z)) {
               continue;
             }
@@ -313,9 +312,8 @@ void OverheadMemory::apply(const OverheadMemoryContext &ctx,
             !(ci.z_surf + cfg.z_tolerance < rec.bottom)) {
           continue;
         }
-        const std::vector<int> cur_high =
-            occupiedWorldVoxels(ci.occ_mask, nz, ctx.origin_gz,
-                                rec.bottom - res, zl);
+        const std::vector<int> cur_high = occupiedWorldVoxels(
+            ci.occ_mask, nz, ctx.origin_gz, rec.bottom - res, zl);
         // Any still-present high voxel is enough to link the current BODY to
         // the remembered structure.  This intentionally matches the lenient
         // V5.0 recall behaviour: requiring a large fraction of the high mask
@@ -341,26 +339,29 @@ void OverheadMemory::apply(const OverheadMemoryContext &ctx,
   }
 
   // Component grouping of memory candidates.
-  forEachCandidateComponent(
-      candidate, ctx.nx, ctx.ny, cfg.z_tolerance,
-      [&](const std::vector<int> &component) {
-        if (static_cast<int>(component.size()) <
-            std::max(1, cfg.min_component_cells)) {
-          return;
-        }
-        for (int idx : component) {
-          ColInfo &ci = cols[static_cast<size_t>(idx)];
-          const double bottom = candidate[static_cast<size_t>(idx)];
-          // Keep the column's surface evidence: on a ramp under an overhead
-          // structure the ground surface is what keeps the slope STEEP.  The
-          // final semantic is still TUNNEL_OVERHEAD (overhead takes precedence
-          // over surface), but its surface remains available to the slope
-          // context of neighbouring columns.
-          ci.has_body_obs = false;
-          ci.has_overhead = true;
-          ci.first_overhead_pt = Eigen::Vector3d(ci.wx, ci.wy, bottom);
-        }
-      });
+  forEachCandidateComponent(candidate, ctx.nx, ctx.ny, cfg.z_tolerance,
+                            [&](const std::vector<int> &component) {
+                              if (static_cast<int>(component.size()) <
+                                  std::max(1, cfg.min_component_cells)) {
+                                return;
+                              }
+                              for (int idx : component) {
+                                ColInfo &ci = cols[static_cast<size_t>(idx)];
+                                const double bottom =
+                                    candidate[static_cast<size_t>(idx)];
+                                // Keep the column's surface evidence: on a ramp
+                                // under an overhead structure the ground
+                                // surface is what keeps the slope STEEP.  The
+                                // final semantic is still TUNNEL_OVERHEAD
+                                // (overhead takes precedence over surface), but
+                                // its surface remains available to the slope
+                                // context of neighbouring columns.
+                                ci.has_body_obs = false;
+                                ci.has_overhead = true;
+                                ci.first_overhead_pt =
+                                    Eigen::Vector3d(ci.wx, ci.wy, bottom);
+                              }
+                            });
 }
 
 } // namespace semantics

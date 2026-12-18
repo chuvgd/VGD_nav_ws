@@ -17,7 +17,8 @@ template <typename Fn>
 void forEachCandidateComponent(const std::vector<double> &candidate_bottom,
                                int nx, int ny, double z_tolerance, Fn &&fn) {
   if (nx <= 0 || ny <= 0 ||
-      candidate_bottom.size() < static_cast<size_t>(nx) * static_cast<size_t>(ny)) {
+      candidate_bottom.size() <
+          static_cast<size_t>(nx) * static_cast<size_t>(ny)) {
     return;
   }
   const size_t total = candidate_bottom.size();

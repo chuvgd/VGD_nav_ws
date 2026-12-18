@@ -57,9 +57,8 @@ void classifyOverheadComponents(const OverheadComponentContext &ctx,
     double best_diff = std::numeric_limits<double>::infinity();
     bool best_robot_ground = false;
     const int lowest_occupied_zi = __builtin_ctzll(closed);
-    const bool robot_ground_ok =
-        cfg.use_robot_ground && ctx.has_robot_ground &&
-        std::isfinite(ctx.robot_ground_z);
+    const bool robot_ground_ok = cfg.use_robot_ground && ctx.has_robot_ground &&
+                                 std::isfinite(ctx.robot_ground_z);
 
     int zi = 0;
     while (zi < nz) {
@@ -100,8 +99,7 @@ void classifyOverheadComponents(const OverheadComponentContext &ctx,
       // walls/steps/boxes have their lowest run anchored at the floor and do
       // not qualify; the component requirement still applies below.
       bool used_robot_ground = false;
-      if (!enough_clearance && robot_ground_ok &&
-          lo == lowest_occupied_zi) {
+      if (!enough_clearance && robot_ground_ok && lo == lowest_occupied_zi) {
         const double required_robot_clearance =
             cfg.robot_height + cfg.min_clearance +
             cfg.robot_ground_clearance_margin;

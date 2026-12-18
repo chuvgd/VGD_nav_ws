@@ -417,10 +417,10 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
         std::max(0.05, config_.overhead.robot_ground_radius);
     const int g_rad_cells =
         static_cast<int>(std::ceil(g_radius * inv_resolution_));
-    const int rix = static_cast<int>(std::floor(r_x * inv_resolution_)) -
-                    origin_gx_;
-    const int riy = static_cast<int>(std::floor(r_y * inv_resolution_)) -
-                    origin_gy_;
+    const int rix =
+        static_cast<int>(std::floor(r_x * inv_resolution_)) - origin_gx_;
+    const int riy =
+        static_cast<int>(std::floor(r_y * inv_resolution_)) - origin_gy_;
     double sum_g = 0.0;
     int cnt_g = 0;
     for (int dx = -g_rad_cells; dx <= g_rad_cells; ++dx) {
@@ -436,8 +436,8 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
         if (dx * dx + dy * dy > g_rad_cells * g_rad_cells) {
           continue;
         }
-        const size_t idx = static_cast<size_t>(ix) * ny_sz +
-                           static_cast<size_t>(iy);
+        const size_t idx =
+            static_cast<size_t>(ix) * ny_sz + static_cast<size_t>(iy);
         if (ground_valid_[idx]) {
           sum_g += ground_z_smooth_[idx];
           ++cnt_g;
