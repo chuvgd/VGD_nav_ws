@@ -201,6 +201,8 @@ pointcloud_to_laserscan:
   ros__parameters:
     use_sim_time: False
     target_frame: base_footprint
+    # ROGMap/ROG obstacle_points is PointXYZ (x/y/z only). Height/range/angle
+    # still apply; intensity limits only apply if the cloud has intensity.
     min_height: -0.5
     max_height: 6.0
     min_intensity: 0.1

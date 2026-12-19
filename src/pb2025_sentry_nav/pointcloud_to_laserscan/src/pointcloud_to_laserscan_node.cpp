@@ -42,13 +42,11 @@
 
 #include <chrono>
 #include <cmath>
-#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
@@ -82,11 +80,6 @@ PointCloudToLaserScanNode::PointCloudToLaserScanNode(
       this->declare_parameter("range_max", std::numeric_limits<double>::max());
   inf_epsilon_ = this->declare_parameter("inf_epsilon", 1.0);
   use_inf_ = this->declare_parameter("use_inf", true);
-  enable_overhead_filter_ =
-      this->declare_parameter("enable_overhead_filter", true);
-  overhead_robot_height_ =
-      this->declare_parameter("overhead_robot_height", 0.235);
-  overhead_cell_size_ = this->declare_parameter("overhead_cell_size", 0.10);
 
   pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>(
       "scan", rclcpp::SensorDataQoS());
@@ -99,7 +92,7 @@ PointCloudToLaserScanNode::PointCloudToLaserScanNode(
     auto timer_interface = std::make_shared<tf2_ros::CreateTimerROS>(
         this->get_node_base_interface(), this->get_node_timers_interface());
     tf2_->setCreateTimerInterface(timer_interface);
-    tf2_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf2_, this);
+    tf2_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf2_);
     message_filter_ = std::make_unique<MessageFilter>(
         sub_, *tf2_, target_frame_, input_queue_size_,
         this->get_node_logging_interface(), this->get_node_clock_interface());
@@ -192,7 +185,9 @@ void PointCloudToLaserScanNode::cloudCallback(
     }
   }
 
-  // 允许输入点云没有 intensity 字段（例如 GSeg3D 的 PointXYZ 障碍点云）
+  // ROGMap/ROG terrain obstacle clouds are PCL PointXYZ clouds (x/y/z only),
+  // so "intensity" is optional.  Keep intensity filtering for clouds that do
+  // provide it, but do not require the field for ROGMap input.
   bool has_intensity = false;
   for (const auto &field : cloud_msg->fields) {
     if (field.name == "intensity") {
@@ -201,115 +196,70 @@ void PointCloudToLaserScanNode::cloudCallback(
     }
   }
 
-  auto pack_xy = [](int ix, int iy) -> int64_t {
-    return (static_cast<int64_t>(ix) << 32) ^
-           (static_cast<int64_t>(iy) & 0xffffffffLL);
-  };
-
-  std::unordered_set<int64_t> body_band_columns;
-  const bool apply_overhead_filter =
-      enable_overhead_filter_ && overhead_cell_size_ > 0.0;
-  if (apply_overhead_filter) {
-    for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
-         iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"),
-         iter_i(*cloud_msg, has_intensity ? "intensity" : "x");
-         iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_i) {
-      if (!std::isfinite(*iter_x) || !std::isfinite(*iter_y) ||
-          !std::isfinite(*iter_z)) {
-        continue;
-      }
-      if (*iter_z > max_height_ || *iter_z < min_height_ ||
-          *iter_z >= overhead_robot_height_) {
-        continue;
-      }
-      if (has_intensity &&
-          (*iter_i < min_intensity_ || *iter_i > max_intensity_)) {
-        continue;
-      }
-      double range = hypot(*iter_x, *iter_y);
-      if (range < range_min_ || range > range_max_) {
-        continue;
-      }
-      double angle = atan2(*iter_y, *iter_x);
-      if (angle < scan_msg->angle_min || angle > scan_msg->angle_max) {
-        continue;
-      }
-      int ix = static_cast<int>(std::floor(*iter_x / overhead_cell_size_));
-      int iy = static_cast<int>(std::floor(*iter_y / overhead_cell_size_));
-      body_band_columns.insert(pack_xy(ix, iy));
-    }
-  }
-
-  // Iterate through pointcloud
-  bool has_valid_hit = false;
-  for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
-       iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"),
-       iter_i(*cloud_msg, has_intensity ? "intensity" : "x");
-       iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_i) {
-    if (!std::isfinite(*iter_x) || !std::isfinite(*iter_y) ||
-        !std::isfinite(*iter_z)) {
+  auto update_scan = [&](float x, float y, float z, float intensity) {
+    if (std::isnan(x) || std::isnan(y) || std::isnan(z)) {
       RCLCPP_DEBUG(this->get_logger(),
-                   "rejected for nan in point(%f, %f, %f)\n", *iter_x, *iter_y,
-                   *iter_z);
-      continue;
+                   "rejected for nan in point(%f, %f, %f)\n", x, y, z);
+      return;
     }
 
-    if (*iter_z > max_height_ || *iter_z < min_height_) {
+    if (z > max_height_ || z < min_height_) {
       RCLCPP_DEBUG(this->get_logger(),
-                   "rejected for height %f not in range (%f, %f)\n", *iter_z,
+                   "rejected for height %f not in range (%f, %f)\n", z,
                    min_height_, max_height_);
-      continue;
+      return;
     }
 
     if (has_intensity &&
-        (*iter_i < min_intensity_ || *iter_i > max_intensity_)) {
-      continue;
+        (intensity < min_intensity_ || intensity > max_intensity_)) {
+      return;
     }
 
-    double range = hypot(*iter_x, *iter_y);
+    double range = hypot(x, y);
     if (range < range_min_) {
       RCLCPP_DEBUG(
           this->get_logger(),
           "rejected for range %f below minimum value %f. Point: (%f, %f, %f)",
-          range, range_min_, *iter_x, *iter_y, *iter_z);
-      continue;
+          range, range_min_, x, y, z);
+      return;
     }
     if (range > range_max_) {
       RCLCPP_DEBUG(
           this->get_logger(),
           "rejected for range %f above maximum value %f. Point: (%f, %f, %f)",
-          range, range_max_, *iter_x, *iter_y, *iter_z);
-      continue;
+          range, range_max_, x, y, z);
+      return;
     }
 
-    double angle = atan2(*iter_y, *iter_x);
+    double angle = atan2(y, x);
     if (angle < scan_msg->angle_min || angle > scan_msg->angle_max) {
       RCLCPP_DEBUG(this->get_logger(),
                    "rejected for angle %f not in range (%f, %f)\n", angle,
                    scan_msg->angle_min, scan_msg->angle_max);
-      continue;
-    }
-
-    if (apply_overhead_filter && *iter_z >= overhead_robot_height_) {
-      int ix = static_cast<int>(std::floor(*iter_x / overhead_cell_size_));
-      int iy = static_cast<int>(std::floor(*iter_y / overhead_cell_size_));
-      if (body_band_columns.find(pack_xy(ix, iy)) == body_band_columns.end()) {
-        continue;
-      }
+      return;
     }
 
     // overwrite range at laserscan ray if new range is smaller
     int index = (angle - scan_msg->angle_min) / scan_msg->angle_increment;
-    if (index < 0 || static_cast<size_t>(index) >= scan_msg->ranges.size()) {
-      continue;
-    }
     if (range < scan_msg->ranges[index]) {
       scan_msg->ranges[index] = range;
-      has_valid_hit = true;
     }
-  }
-  if (!has_valid_hit) {
-    return;
+  };
+
+  // Iterate through pointcloud
+  if (has_intensity) {
+    for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
+         iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z"),
+         iter_i(*cloud_msg, "intensity");
+         iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z, ++iter_i) {
+      update_scan(*iter_x, *iter_y, *iter_z, *iter_i);
+    }
+  } else {
+    for (sensor_msgs::PointCloud2ConstIterator<float> iter_x(*cloud_msg, "x"),
+         iter_y(*cloud_msg, "y"), iter_z(*cloud_msg, "z");
+         iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
+      update_scan(*iter_x, *iter_y, *iter_z, 0.0f);
+    }
   }
   pub_->publish(std::move(scan_msg));
 }

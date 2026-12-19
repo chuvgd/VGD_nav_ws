@@ -250,9 +250,10 @@ pointcloud_to_laserscan:
     use_sim_time: True
     target_frame: base_footprint
     transform_tolerance: 0.1
+    # ROGMap/ROG obstacle_points is PointXYZ (x/y/z only). Height/range/angle
+    # still apply; intensity limits only apply if the cloud has intensity.
     min_height: -1.0
     max_height: 2.0
-    enable_overhead_filter: false
     min_intensity: 0.12
     max_intensity: 2.0
     angle_min: -3.1415926                   # -M_PI
