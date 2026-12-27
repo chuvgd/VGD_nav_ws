@@ -58,8 +58,8 @@ void TerrainPipeline::initialize(const TerrainConfig &config) {
   }
   time_origin_set_ = false;
   time_origin_sec_ = 0.0;
-  has_published_ = false;
-  last_publish_sec_ = 0.0;
+  has_semantic_ = false;
+  last_semantic_sec_ = 0.0;
 }
 
 bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
@@ -240,12 +240,14 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
                                        cur_time_rel);
   }
 
-  const double min_pub_dt = 1.0 / std::max(1.0, config_.publish_rate);
-  if (!has_published_ ||
-      (input.stamp_sec - last_publish_sec_) >= min_pub_dt - 1e-3 ||
-      input.stamp_sec < last_publish_sec_) {
-    has_published_ = true;
-    last_publish_sec_ = input.stamp_sec;
+  // The map/raycast above always follows the incoming cloud.  Semantic
+  // processing below is rate-limited independently of publishing.
+  const double min_semantic_dt = 1.0 / std::max(1.0, config_.semantic_rate);
+  if (!has_semantic_ ||
+      (input.stamp_sec - last_semantic_sec_) >= min_semantic_dt - 1e-3 ||
+      input.stamp_sec < last_semantic_sec_) {
+    has_semantic_ = true;
+    last_semantic_sec_ = input.stamp_sec;
   } else {
     return false;
   }

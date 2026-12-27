@@ -37,9 +37,6 @@ struct OverheadConfig {
   // component may be a single column (thin beam seen end-on).
   int memory_min_component_cells{1};
   double memory_lifetime{300.0};
-  // Kept declared for ROS parameter compatibility; the current stages do not
-  // use a fixed overhead height cap.
-  double max_height{1.20};
 };
 
 // Complete runtime parameter snapshot for the perception pipeline.  ROS2
@@ -51,6 +48,13 @@ struct TerrainConfig {
   std::string sensor_frame{"front_mid360"};
   std::string robot_frame{"base_footprint"};
   double tf_timeout{0.1};
+  // Semantic pipeline update rate (Hz).  Map/raycast updates still follow
+  // every incoming cloud; semantics and publishing are rate-limited
+  // independently so a slow publish rate cannot throttle perception.
+  double semantic_rate{25.0};
+  // Minimum interval between published semantic snapshots (Hz).  Publishing
+  // never invents a frame: it only publishes a snapshot produced by a
+  // semantic update, and is capped by semantic_rate.
   double publish_rate{25.0};
 
   double resolution{0.05};

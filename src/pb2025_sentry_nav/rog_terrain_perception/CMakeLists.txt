@@ -69,10 +69,16 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_terrain_core.
   if(TARGET test_terrain_core)
     target_sources(test_terrain_core PRIVATE
       src/core/sliding_voxel_map.cpp
+      src/core/ground_estimator.cpp
+      src/core/ray_visibility.cpp
+      src/pipeline/terrain_pipeline.cpp
       src/semantics/column_features.cpp
+      src/semantics/column_classifier.cpp
       src/semantics/overhead_components.cpp
       src/semantics/overhead_memory.cpp
+      src/semantics/slope_drop.cpp
       src/semantics/temporal_filter.cpp
+      src/semantics/terrain_projection.cpp
     )
     target_include_directories(test_terrain_core PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/include

@@ -16,6 +16,8 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
   cfg.robot_frame =
       node.declare_parameter<std::string>("robot_frame", cfg.robot_frame);
   cfg.tf_timeout = node.declare_parameter<double>("tf_timeout", cfg.tf_timeout);
+  cfg.semantic_rate =
+      node.declare_parameter<double>("semantic_rate", cfg.semantic_rate);
   cfg.publish_rate =
       node.declare_parameter<double>("publish_rate", cfg.publish_rate);
 
@@ -60,8 +62,6 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       node.declare_parameter<double>("min_clearance", cfg.min_clearance);
   cfg.robot_height =
       node.declare_parameter<double>("robot_height", cfg.robot_height);
-  cfg.overhead.max_height = node.declare_parameter<double>(
-      "overhead_max_height", cfg.overhead.max_height);
   cfg.max_slope_deg =
       node.declare_parameter<double>("max_slope_deg", cfg.max_slope_deg);
   cfg.step_height_thresh = node.declare_parameter<double>(

@@ -44,7 +44,9 @@ struct TerrainPipelineOutput {
 };
 
 // ROS-independent terrain pipeline.  It owns the sliding map and all per-frame
-// algorithm buffers, and returns a publishable snapshot.
+// algorithm buffers.  Map/raycast updates run on every processCloud() call;
+// semantic processing and the returned snapshot are rate-limited by
+// semantic_rate.  Publishing is no longer part of this class.
 class TerrainPipeline {
 public:
   void initialize(const TerrainConfig &config);
@@ -94,8 +96,8 @@ private:
 
   bool time_origin_set_{false};
   double time_origin_sec_{0.0};
-  bool has_published_{false};
-  double last_publish_sec_{0.0};
+  bool has_semantic_{false};
+  double last_semantic_sec_{0.0};
 };
 
 } // namespace pipeline

@@ -28,12 +28,23 @@ public:
 
 private:
   void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void publishOutput(const rclcpp::Time &stamp, double r_z,
+  void publishOutput(const rclcpp::Time &stamp,
                      const pipeline::TerrainPipelineOutput &out);
   // Runtime parameter snapshot; populated from ROS2/YAML by parameter_loader.
   TerrainConfig config_;
 
   pipeline::TerrainPipeline pipeline_;
+
+  // Latest snapshot produced by a semantic update.  Publishing is a separate
+  // consumer of this snapshot and is never allowed to drive semantic timing.
+  // Future in-process consumers (for example an ESDF updater) should attach
+  // here and consume the same semantic-update timestamp.
+  pipeline::TerrainPipelineOutput latest_semantic_output_;
+  rclcpp::Time latest_semantic_stamp_;
+  bool has_semantic_snapshot_{false};
+  bool semantic_pending_publish_{false};
+  bool has_published_{false};
+  double last_publish_sec_{0.0};
 
   // ROS / TF
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;

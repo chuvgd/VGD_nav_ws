@@ -81,10 +81,19 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
 
   RCLCPP_INFO(get_logger(),
               "RogTerrainPerceptionNode V2 (event-driven) started: cloud=%s "
-              "odom=%s grid=%dx%dx%d (res=%.2fm, z_margin=%.2fm)",
+              "odom=%s grid=%dx%dx%d (res=%.2fm, z_margin=%.2fm, "
+              "semantic=%.1fHz, publish=%.1fHz)",
               config_.cloud_topic.c_str(), config_.odom_frame.c_str(),
               pipeline_.width(), pipeline_.height(), pipeline_.depth(),
-              pipeline_.resolution(), config_.z_lower_margin);
+              pipeline_.resolution(), config_.z_lower_margin,
+              config_.semantic_rate, config_.publish_rate);
+  if (config_.publish_rate > config_.semantic_rate + 1e-6) {
+    RCLCPP_INFO(
+        get_logger(),
+        "publish_rate (%.1f Hz) is above semantic_rate (%.1f Hz); publishing "
+        "is limited by semantic updates",
+        config_.publish_rate, config_.semantic_rate);
+  }
 }
 
 void RogTerrainPerceptionNode::cloudCallback(
@@ -189,14 +198,34 @@ void RogTerrainPerceptionNode::cloudCallback(
     std::lock_guard<std::mutex> lock(mutex_);
     pipeline_.processCloud(input, out);
   }
+
+  // A semantic update replaces the retained snapshot.  Map/raycast updates
+  // that did not produce semantics do not touch the snapshot.
   if (out.valid) {
-    publishOutput(effective_stamp, r_z, out);
+    latest_semantic_output_ = std::move(out);
+    latest_semantic_stamp_ = effective_stamp;
+    has_semantic_snapshot_ = true;
+    semantic_pending_publish_ = true;
+  }
+
+  // Publishing only consumes a snapshot already produced by semantics.  It
+  // may publish that snapshot after a later cloud arrives, but never before
+  // the first semantic update and never twice without a new semantic frame.
+  if (!has_semantic_snapshot_ || !semantic_pending_publish_) {
+    return;
+  }
+  const double min_pub_dt = 1.0 / std::max(1.0, config_.publish_rate);
+  if (!has_published_ || stamp_sec < last_publish_sec_ ||
+      (stamp_sec - last_publish_sec_) >= min_pub_dt - 1e-3) {
+    publishOutput(latest_semantic_stamp_, latest_semantic_output_);
+    has_published_ = true;
+    last_publish_sec_ = stamp_sec;
+    semantic_pending_publish_ = false;
   }
 }
 
 void RogTerrainPerceptionNode::publishOutput(
-    const rclcpp::Time &stamp, double r_z,
-    const pipeline::TerrainPipelineOutput &out) {
+    const rclcpp::Time &stamp, const pipeline::TerrainPipelineOutput &out) {
   const double resolution_ = out.resolution;
   const int nx_ = out.width;
   const int ny_ = out.height;
@@ -219,7 +248,7 @@ void RogTerrainPerceptionNode::publishOutput(
   grid_msg.info.height = static_cast<uint32_t>(ny_);
   grid_msg.info.origin.position.x = grid_origin_x;
   grid_msg.info.origin.position.y = grid_origin_y;
-  grid_msg.info.origin.position.z = r_z;
+  grid_msg.info.origin.position.z = out.grid_origin_z;
   grid_msg.info.origin.orientation.w = 1.0;
   grid_msg.data = std::move(out.terrain_grid);
   terrain_grid_pub_->publish(grid_msg);
