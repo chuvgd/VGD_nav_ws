@@ -6,10 +6,9 @@
 namespace rog_terrain_perception {
 namespace semantics {
 
-// Fill small vertical gaps between occupied voxels in one column. A sparse
-// 32-line / Mid-360 ring can leave a 1-3 voxel hole in a solid wall; closing
-// those small holes keeps the wall "solid" without bridging the much larger
-// hollow gap of a tunnel/overhead beam.
+// Branchless SWAR vertical morphological closing on a 64-bit column occupancy
+// bitboard.  Closes interior gaps of length <= max_gap_cells (e.g., 1-3 voxel
+// ring holes on solid walls) without bridging real tunnel clearance gaps.
 uint64_t closeVerticalMask(uint64_t mask, int nz, int max_gap_cells);
 
 } // namespace semantics

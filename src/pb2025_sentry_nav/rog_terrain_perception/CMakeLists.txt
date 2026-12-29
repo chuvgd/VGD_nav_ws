@@ -7,56 +7,88 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
-find_package(tf2_geometry_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(TBB QUIET)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
 endif()
 
-add_executable(rog_terrain_perception_node
-  src/rog_terrain_perception_node.cpp
-  src/semantics/column_features.cpp
-  src/semantics/column_classifier.cpp
-  src/semantics/overhead_components.cpp
-  src/semantics/overhead_memory.cpp
-  src/ros/parameter_loader.cpp
+# V3 ROS-independent core library (4-byte Bitboard Map + Multi-Layer 3D BFS).
+add_library(rog_terrain_core STATIC
+  src/core/voxel_bitboard_map.cpp
+  src/core/ray_caster.cpp
   src/pipeline/terrain_pipeline.cpp
-  src/core/ground_estimator.cpp
-  src/core/ray_visibility.cpp
-  src/core/sliding_voxel_map.cpp
+  src/semantics/column_features.cpp
+  src/semantics/multi_layer_traversability.cpp
   src/semantics/slope_drop.cpp
   src/semantics/temporal_filter.cpp
   src/semantics/terrain_projection.cpp
 )
 
-target_include_directories(rog_terrain_perception_node
+set_target_properties(rog_terrain_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+target_include_directories(rog_terrain_core
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
     ${EIGEN3_INCLUDE_DIRS}
 )
 
-target_compile_features(rog_terrain_perception_node PUBLIC cxx_std_17)
+target_compile_features(rog_terrain_core PUBLIC cxx_std_17)
+target_compile_options(rog_terrain_core PRIVATE -Wall -Wextra -Wpedantic)
 
-ament_target_dependencies(rog_terrain_perception_node
+if(TBB_FOUND)
+  target_compile_definitions(rog_terrain_core PRIVATE ROG_TERRAIN_USE_TBB)
+  target_link_libraries(rog_terrain_core PUBLIC TBB::tbb)
+endif()
+
+# Composable ROS2 node library + auto-generated standalone executable
+# `rog_terrain_perception_node` (runs in nav2_container when use_composition:=True
+# or standalone when use_composition:=False / ros2 run).
+add_library(rog_terrain_perception_component SHARED
+  src/rog_terrain_perception_node.cpp
+  src/ros/parameter_loader.cpp
+)
+
+target_link_libraries(rog_terrain_perception_component rog_terrain_core)
+target_compile_features(rog_terrain_perception_component PUBLIC cxx_std_17)
+target_compile_options(rog_terrain_perception_component PRIVATE -Wall -Wextra -Wpedantic)
+
+ament_target_dependencies(rog_terrain_perception_component
   rclcpp
+  rclcpp_components
+  rcl_interfaces
   sensor_msgs
   nav_msgs
   geometry_msgs
   tf2
   tf2_ros
-  tf2_geometry_msgs
+)
+
+rclcpp_components_register_node(rog_terrain_perception_component
+  PLUGIN "rog_terrain_perception::RogTerrainPerceptionNode"
+  EXECUTABLE rog_terrain_perception_node
 )
 
 install(
-  TARGETS rog_terrain_perception_node
-  DESTINATION lib/${PROJECT_NAME}
+  TARGETS rog_terrain_perception_component
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+
+install(
+  DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config
+  OPTIONAL
 )
 
 install(
@@ -67,24 +99,9 @@ install(
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_terrain_core.cpp")
   ament_add_gtest(test_terrain_core test/test_terrain_core.cpp)
   if(TARGET test_terrain_core)
-    target_sources(test_terrain_core PRIVATE
-      src/core/sliding_voxel_map.cpp
-      src/core/ground_estimator.cpp
-      src/core/ray_visibility.cpp
-      src/pipeline/terrain_pipeline.cpp
-      src/semantics/column_features.cpp
-      src/semantics/column_classifier.cpp
-      src/semantics/overhead_components.cpp
-      src/semantics/overhead_memory.cpp
-      src/semantics/slope_drop.cpp
-      src/semantics/temporal_filter.cpp
-      src/semantics/terrain_projection.cpp
-    )
-    target_include_directories(test_terrain_core PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/include
-      ${EIGEN3_INCLUDE_DIRS}
-    )
+    target_link_libraries(test_terrain_core rog_terrain_core)
     target_compile_features(test_terrain_core PRIVATE cxx_std_17)
+    target_compile_options(test_terrain_core PRIVATE -Wall -Wextra -Wpedantic)
   endif()
 endif()
 

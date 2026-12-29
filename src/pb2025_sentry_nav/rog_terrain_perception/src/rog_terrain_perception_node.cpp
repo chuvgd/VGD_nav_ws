@@ -1,33 +1,17 @@
 #include "rog_terrain_perception/rog_terrain_perception_node.hpp"
 
-#include "rog_terrain_perception/core/ground_estimator.hpp"
-#include "rog_terrain_perception/core/ray_visibility.hpp"
-#include "rog_terrain_perception/pipeline/terrain_pipeline.hpp"
 #include "rog_terrain_perception/ros/parameter_loader.hpp"
-#include "rog_terrain_perception/semantics/column_classifier.hpp"
-#include "rog_terrain_perception/semantics/column_features.hpp"
-#include "rog_terrain_perception/semantics/slope_drop.hpp"
-#include "rog_terrain_perception/semantics/temporal_filter.hpp"
-#include "rog_terrain_perception/semantics/terrain_projection.hpp"
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
-#include "tf2/LinearMath/Transform.h"
-#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
+#include "tf2/exceptions.h"
 
 namespace rog_terrain_perception {
 
 namespace {
-inline int wrapCoord(int v, int n) {
-  int r = v % n;
-  return r < 0 ? r + n : r;
-}
 
 void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_odom,
                   const std::string &frame_id, const rclcpp::Time &stamp,
@@ -52,6 +36,56 @@ void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_odom,
   }
 }
 
+bool readFieldAsDouble(const uint8_t *base, uint32_t offset, uint8_t datatype,
+                       double &val) {
+  if (datatype == sensor_msgs::msg::PointField::FLOAT32) {
+    float f = 0.0f;
+    std::memcpy(&f, base + offset, sizeof(float));
+    val = static_cast<double>(f);
+    return true;
+  }
+  if (datatype == sensor_msgs::msg::PointField::FLOAT64) {
+    std::memcpy(&val, base + offset, sizeof(double));
+    return true;
+  }
+  return false;
+}
+
+bool extractXYZFields(const sensor_msgs::msg::PointCloud2 &msg, uint32_t &off_x,
+                      uint8_t &type_x, uint32_t &off_y, uint8_t &type_y,
+                      uint32_t &off_z, uint8_t &type_z) {
+  bool has_x = false, has_y = false, has_z = false;
+  auto fieldBytes = [](uint8_t dt) -> uint32_t {
+    if (dt == sensor_msgs::msg::PointField::FLOAT32) {
+      return 4;
+    }
+    if (dt == sensor_msgs::msg::PointField::FLOAT64) {
+      return 8;
+    }
+    return 0;
+  };
+  for (const auto &f : msg.fields) {
+    const uint32_t sz = fieldBytes(f.datatype);
+    if (sz == 0 || f.offset + sz > msg.point_step) {
+      continue;
+    }
+    if (f.name == "x") {
+      off_x = f.offset;
+      type_x = f.datatype;
+      has_x = true;
+    } else if (f.name == "y") {
+      off_y = f.offset;
+      type_y = f.datatype;
+      has_y = true;
+    } else if (f.name == "z") {
+      off_z = f.offset;
+      type_z = f.datatype;
+      has_z = true;
+    }
+  }
+  return has_x && has_y && has_z;
+}
+
 } // namespace
 
 RogTerrainPerceptionNode::RogTerrainPerceptionNode(
@@ -64,36 +98,56 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
   tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
   terrain_grid_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
-      "rog_terrain/terrain_grid", rclcpp::QoS(1).reliable());
+      config_.terrain_grid_topic, rclcpp::QoS(1).reliable());
   ground_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "rog_terrain/ground_points", rclcpp::SensorDataQoS());
+      config_.ground_topic, rclcpp::SensorDataQoS());
   obstacle_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "rog_terrain/obstacle_points", rclcpp::SensorDataQoS());
+      config_.obstacle_topic, rclcpp::SensorDataQoS());
   overhead_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "rog_terrain/overhead_points", rclcpp::SensorDataQoS());
+      config_.overhead_topic, rclcpp::SensorDataQoS());
   layer_type_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "rog_terrain/layer_type", rclcpp::QoS(5).reliable());
+      config_.layer_type_topic, rclcpp::QoS(5).reliable());
+
+  param_cb_handle_ = add_on_set_parameters_callback(std::bind(
+      &RogTerrainPerceptionNode::onParametersSet, this, std::placeholders::_1));
 
   cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       config_.cloud_topic, rclcpp::SensorDataQoS(),
       std::bind(&RogTerrainPerceptionNode::cloudCallback, this,
                 std::placeholders::_1));
 
-  RCLCPP_INFO(get_logger(),
-              "RogTerrainPerceptionNode V2 (event-driven) started: cloud=%s "
-              "odom=%s grid=%dx%dx%d (res=%.2fm, z_margin=%.2fm, "
-              "semantic=%.1fHz, publish=%.1fHz)",
-              config_.cloud_topic.c_str(), config_.odom_frame.c_str(),
-              pipeline_.width(), pipeline_.height(), pipeline_.depth(),
-              pipeline_.resolution(), config_.z_lower_margin,
-              config_.semantic_rate, config_.publish_rate);
-  if (config_.publish_rate > config_.semantic_rate + 1e-6) {
-    RCLCPP_INFO(
-        get_logger(),
-        "publish_rate (%.1f Hz) is above semantic_rate (%.1f Hz); publishing "
-        "is limited by semantic updates",
-        config_.publish_rate, config_.semantic_rate);
+  RCLCPP_INFO(
+      get_logger(),
+      "RogTerrainPerceptionNode V3 (Bitboard Multi-Layer) started: cloud=%s "
+      "odom=%s grid=%dx%dx%d (res_xy=%.3fm, res_z=%.3fm, emit_free=%s, "
+      "obstacle_topic=%s)",
+      config_.cloud_topic.c_str(), config_.odom_frame.c_str(),
+      pipeline_.width(), pipeline_.height(), pipeline_.depth(),
+      pipeline_.resolution(), pipeline_.resolutionZ(),
+      config_.emit_free_cells ? "true" : "false",
+      config_.obstacle_topic.c_str());
+  if (pipeline_.depthClamped()) {
+    RCLCPP_WARN(get_logger(),
+                "Z-grid depth was clamped from %d to %d voxels (%.2fm span)",
+                pipeline_.requestedDepth(), pipeline_.depth(),
+                pipeline_.depth() * pipeline_.resolutionZ());
   }
+}
+
+rcl_interfaces::msg::SetParametersResult
+RogTerrainPerceptionNode::onParametersSet(
+    const std::vector<rclcpp::Parameter> &params) {
+  rcl_interfaces::msg::SetParametersResult res;
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::string reason;
+  if (!applyRuntimeParameterUpdates(params, config_, reason)) {
+    res.successful = false;
+    res.reason = reason;
+    return res;
+  }
+  pipeline_.updateRuntimeConfig(config_);
+  res.successful = true;
+  return res;
 }
 
 void RogTerrainPerceptionNode::cloudCallback(
@@ -102,15 +156,45 @@ void RogTerrainPerceptionNode::cloudCallback(
     return;
   }
 
-  // Strict TF lookup: do NOT fall back to TimePointZero or (0,0,0)
-  tf2::Transform cloud_to_odom;
-  cloud_to_odom.setIdentity();
-  if (msg->header.frame_id != config_.odom_frame) {
+  uint32_t off_x = 0, off_y = 0, off_z = 0;
+  uint8_t type_x = 0, type_y = 0, type_z = 0;
+  if (!extractXYZFields(*msg, off_x, type_x, off_y, type_y, off_z, type_z)) {
+    RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "Dropping cloud: missing valid FLOAT32/FLOAT64 x/y/z fields");
+    return;
+  }
+
+  // Strict TF lookup: never silently pass TimePointZero.
+  const rclcpp::Time cloud_stamp(msg->header.stamp);
+  if (cloud_stamp.nanoseconds() == 0) {
+    RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "Cloud arrived with zero timestamp; using node clock for TF lookup");
+  }
+  const rclcpp::Time effective_stamp =
+      (cloud_stamp.nanoseconds() > 0) ? cloud_stamp : this->get_clock()->now();
+  const double stamp_sec = effective_stamp.seconds();
+
+  double tf_timeout = 0.1;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tf_timeout = config_.tf_timeout;
+  }
+
+  const bool need_transform = (msg->header.frame_id != config_.odom_frame);
+  Eigen::Isometry3d cloud_to_odom = Eigen::Isometry3d::Identity();
+  if (need_transform) {
     try {
       auto tf_msg = tf_buffer_->lookupTransform(
-          config_.odom_frame, msg->header.frame_id, msg->header.stamp,
-          tf2::durationFromSec(config_.tf_timeout));
-      tf2::fromMsg(tf_msg.transform, cloud_to_odom);
+          config_.odom_frame, msg->header.frame_id, effective_stamp,
+          rclcpp::Duration::from_seconds(tf_timeout));
+      const auto &t = tf_msg.transform.translation;
+      const auto &q = tf_msg.transform.rotation;
+      cloud_to_odom.linear() = Eigen::Quaterniond(q.w, q.x, q.y, q.z)
+                                   .normalized()
+                                   .toRotationMatrix();
+      cloud_to_odom.translation() = Eigen::Vector3d(t.x, t.y, t.z);
     } catch (const tf2::TransformException &ex) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                            "Dropping cloud: failed TF %s -> %s: %s",
@@ -123,8 +207,8 @@ void RogTerrainPerceptionNode::cloudCallback(
   double r_x = 0.0, r_y = 0.0, r_z = 0.0;
   try {
     auto tf_rob = tf_buffer_->lookupTransform(
-        config_.odom_frame, config_.robot_frame, msg->header.stamp,
-        tf2::durationFromSec(config_.tf_timeout));
+        config_.odom_frame, config_.robot_frame, effective_stamp,
+        rclcpp::Duration::from_seconds(tf_timeout));
     r_x = tf_rob.transform.translation.x;
     r_y = tf_rob.transform.translation.y;
     r_z = tf_rob.transform.translation.z;
@@ -139,142 +223,128 @@ void RogTerrainPerceptionNode::cloudCallback(
   double sx = r_x, sy = r_y, sz = r_z + 0.21;
   bool have_sensor_origin = false;
   try {
+    const double sensor_timeout = std::min(tf_timeout, 0.02);
     auto tf_sens = tf_buffer_->lookupTransform(
-        config_.odom_frame, config_.sensor_frame, msg->header.stamp,
-        tf2::durationFromSec(config_.tf_timeout));
+        config_.odom_frame, config_.sensor_frame, effective_stamp,
+        rclcpp::Duration::from_seconds(sensor_timeout));
     sx = tf_sens.transform.translation.x;
     sy = tf_sens.transform.translation.y;
     sz = tf_sens.transform.translation.z;
     have_sensor_origin = true;
-  } catch (const tf2::TransformException &) {
+  } catch (const tf2::TransformException &ex) {
     have_sensor_origin = false;
+    RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000,
+        "Failed TF %s -> %s (%s); raycasting disabled for this frame",
+        config_.odom_frame.c_str(), config_.sensor_frame.c_str(), ex.what());
   }
 
-  const rclcpp::Time cloud_stamp(msg->header.stamp);
-  const double stamp_sec = (cloud_stamp.nanoseconds() > 0)
-                               ? cloud_stamp.seconds()
-                               : this->get_clock()->now().seconds();
-  const rclcpp::Time effective_stamp =
-      (cloud_stamp.nanoseconds() > 0) ? cloud_stamp : this->get_clock()->now();
+  std::lock_guard<std::mutex> lock(mutex_);
+  const size_t total_points = std::min(
+      static_cast<size_t>(msg->width) * static_cast<size_t>(msg->height),
+      msg->data.size() / static_cast<size_t>(msg->point_step));
+  auto &points = pipeline_input_.points_odom;
+  points.clear();
+  if (points.capacity() < total_points) {
+    points.reserve(total_points);
+  }
 
-  std::vector<Eigen::Vector3d> points;
-  points.reserve(static_cast<size_t>(msg->width) *
-                 static_cast<size_t>(msg->height));
-  const bool need_transform = (msg->header.frame_id != config_.odom_frame);
-  sensor_msgs::PointCloud2ConstIterator<float> iter_x(*msg, "x");
-  sensor_msgs::PointCloud2ConstIterator<float> iter_y(*msg, "y");
-  sensor_msgs::PointCloud2ConstIterator<float> iter_z(*msg, "z");
-  for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
-    const double fx = *iter_x;
-    const double fy = *iter_y;
-    const double fz = *iter_z;
+  const uint8_t *raw = msg->data.data();
+  const size_t step = static_cast<size_t>(msg->point_step);
+  const Eigen::Matrix3d rot = cloud_to_odom.linear();
+  const Eigen::Vector3d trans = cloud_to_odom.translation();
+  for (size_t i = 0; i < total_points; ++i) {
+    const uint8_t *pbase = raw + i * step;
+    double fx = 0.0, fy = 0.0, fz = 0.0;
+    if (!readFieldAsDouble(pbase, off_x, type_x, fx) ||
+        !readFieldAsDouble(pbase, off_y, type_y, fy) ||
+        !readFieldAsDouble(pbase, off_z, type_z, fz)) {
+      continue;
+    }
     if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) {
       continue;
     }
     Eigen::Vector3d p(fx, fy, fz);
     if (need_transform) {
-      const tf2::Vector3 tp = cloud_to_odom(tf2::Vector3(fx, fy, fz));
-      p = Eigen::Vector3d(tp.x(), tp.y(), tp.z());
+      p = rot * p + trans;
     }
     points.push_back(p);
   }
 
-  pipeline::TerrainPipelineInput input;
-  input.points_odom = std::move(points);
-  input.have_sensor_origin = have_sensor_origin;
-  input.sx = sx;
-  input.sy = sy;
-  input.sz = sz;
-  input.rx = r_x;
-  input.ry = r_y;
-  input.rz = r_z;
-  input.stamp_sec = stamp_sec;
-  input.pub_debug = (layer_type_pub_->get_subscription_count() > 0);
-  input.pub_ground = (ground_pub_->get_subscription_count() > 0);
-  input.pub_overhead = (overhead_pub_->get_subscription_count() > 0);
+  const bool pub_debug = (layer_type_pub_->get_subscription_count() > 0);
+  const bool pub_ground = (ground_pub_->get_subscription_count() > 0);
+  const bool pub_overhead = (overhead_pub_->get_subscription_count() > 0);
 
-  pipeline::TerrainPipelineOutput out;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    pipeline_.processCloud(input, out);
-  }
+  pipeline_input_.have_sensor_origin = have_sensor_origin;
+  pipeline_input_.sx = sx;
+  pipeline_input_.sy = sy;
+  pipeline_input_.sz = sz;
+  pipeline_input_.rx = r_x;
+  pipeline_input_.ry = r_y;
+  pipeline_input_.rz = r_z;
+  pipeline_input_.stamp_sec = stamp_sec;
+  pipeline_input_.pub_debug = pub_debug;
+  pipeline_input_.pub_ground = pub_ground;
+  pipeline_input_.pub_overhead = pub_overhead;
 
-  // A semantic update replaces the retained snapshot.  Map/raycast updates
-  // that did not produce semantics do not touch the snapshot.
-  if (out.valid) {
-    latest_semantic_output_ = std::move(out);
-    latest_semantic_stamp_ = effective_stamp;
-    has_semantic_snapshot_ = true;
-    semantic_pending_publish_ = true;
-  }
-
-  // Publishing only consumes a snapshot already produced by semantics.  It
-  // may publish that snapshot after a later cloud arrives, but never before
-  // the first semantic update and never twice without a new semantic frame.
-  if (!has_semantic_snapshot_ || !semantic_pending_publish_) {
-    return;
-  }
-  const double min_pub_dt = 1.0 / std::max(1.0, config_.publish_rate);
-  if (!has_published_ || stamp_sec < last_publish_sec_ ||
-      (stamp_sec - last_publish_sec_) >= min_pub_dt - 1e-3) {
-    publishOutput(latest_semantic_stamp_, latest_semantic_output_);
-    has_published_ = true;
-    last_publish_sec_ = stamp_sec;
-    semantic_pending_publish_ = false;
+  pipeline_.processCloud(pipeline_input_, pipeline_output_);
+  if (pipeline_output_.valid) {
+    publishOutput(effective_stamp, r_z, pub_debug, pub_ground, pub_overhead,
+                  pipeline_output_);
   }
 }
 
 void RogTerrainPerceptionNode::publishOutput(
-    const rclcpp::Time &stamp, const pipeline::TerrainPipelineOutput &out) {
-  const double resolution_ = out.resolution;
-  const int nx_ = out.width;
-  const int ny_ = out.height;
-  const double grid_origin_x = out.grid_origin_x;
-  const double grid_origin_y = out.grid_origin_y;
-  const bool pub_debug = (layer_type_pub_->get_subscription_count() > 0);
-  RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 2000,
-                        "overhead components: candidates=%d component_cols=%d",
-                        out.overhead_candidates,
-                        out.overhead_component_columns);
-  const bool pub_ground = (ground_pub_->get_subscription_count() > 0);
-  const bool pub_overhead = (overhead_pub_->get_subscription_count() > 0);
-  // 1. Publish atomic OccupancyGrid for RogTerrainLayer
-  nav_msgs::msg::OccupancyGrid grid_msg;
-  grid_msg.header.frame_id = config_.odom_frame;
-  grid_msg.header.stamp = stamp;
-  grid_msg.info.map_load_time = stamp;
-  grid_msg.info.resolution = static_cast<float>(resolution_);
-  grid_msg.info.width = static_cast<uint32_t>(nx_);
-  grid_msg.info.height = static_cast<uint32_t>(ny_);
-  grid_msg.info.origin.position.x = grid_origin_x;
-  grid_msg.info.origin.position.y = grid_origin_y;
-  grid_msg.info.origin.position.z = out.grid_origin_z;
-  grid_msg.info.origin.orientation.w = 1.0;
-  grid_msg.data = std::move(out.terrain_grid);
-  terrain_grid_pub_->publish(grid_msg);
+    const rclcpp::Time &stamp, double r_z, bool pub_debug, bool pub_ground,
+    bool pub_overhead, pipeline::TerrainPipelineOutput &out) {
+  const auto &tm = out.timings;
+  RCLCPP_DEBUG_THROTTLE(
+      get_logger(), *get_clock(), 2000,
+      "V3 timing: total=%.2fms (hits=%.2f ray=%.2f[%zu] decay=%.2f "
+      "layers=%.2f bfs=%.2f slope=%.2f proj=%.2f) obs=%zu",
+      tm.total_us * 1e-3, tm.pass1_hits_us * 1e-3, tm.pass2_raycast_us * 1e-3,
+      tm.ray_count, tm.decay_us * 1e-3, tm.layer_extract_us * 1e-3,
+      tm.bfs_traversability_us * 1e-3, tm.slope_drop_us * 1e-3,
+      tm.temporal_project_us * 1e-3, out.obstacle_points.size());
 
-  // 2. Publish obstacle_points (for slam:=True & diagnostics)
-  sensor_msgs::msg::PointCloud2 o_msg;
-  fillXYZCloud(out.obstacle_points, config_.odom_frame, stamp, o_msg);
-  obstacle_pub_->publish(o_msg);
+  // 1. Publish OccupancyGrid via unique_ptr move (zero-copy when composed).
+  auto grid_msg = std::make_unique<nav_msgs::msg::OccupancyGrid>();
+  grid_msg->header.frame_id = config_.odom_frame;
+  grid_msg->header.stamp = stamp;
+  grid_msg->info.map_load_time = stamp;
+  grid_msg->info.resolution = static_cast<float>(out.resolution);
+  grid_msg->info.width = static_cast<uint32_t>(out.width);
+  grid_msg->info.height = static_cast<uint32_t>(out.height);
+  grid_msg->info.origin.position.x = out.grid_origin_x;
+  grid_msg->info.origin.position.y = out.grid_origin_y;
+  grid_msg->info.origin.position.z = r_z;
+  grid_msg->info.origin.orientation.w = 1.0;
+  grid_msg->data = std::move(out.terrain_grid);
+  terrain_grid_pub_->publish(std::move(grid_msg));
 
-  // 3. Publish optional debug/ground/overhead clouds only when subscribed
+  // 2. Publish obstacle_points (direct drop-in for HERO FastLayer & SLAM
+  //    pointcloud_to_laserscan; lethal-only, excludes soft slopes).
+  auto o_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+  fillXYZCloud(out.obstacle_points, config_.odom_frame, stamp, *o_msg);
+  obstacle_pub_->publish(std::move(o_msg));
+
+  // 3. Publish optional debug/ground/overhead clouds only when subscribed.
   if (pub_debug) {
-    sensor_msgs::msg::PointCloud2 dbg_msg;
-    dbg_msg.header.frame_id = config_.odom_frame;
-    dbg_msg.header.stamp = stamp;
-    dbg_msg.height = 1;
-    dbg_msg.width = static_cast<uint32_t>(out.debug_points.size());
-    dbg_msg.is_dense = true;
-    sensor_msgs::PointCloud2Modifier dbg_mod(dbg_msg);
+    auto dbg_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    dbg_msg->header.frame_id = config_.odom_frame;
+    dbg_msg->header.stamp = stamp;
+    dbg_msg->height = 1;
+    dbg_msg->width = static_cast<uint32_t>(out.debug_points.size());
+    dbg_msg->is_dense = true;
+    sensor_msgs::PointCloud2Modifier dbg_mod(*dbg_msg);
     dbg_mod.setPointCloud2Fields(4, "x", 1,
                                  sensor_msgs::msg::PointField::FLOAT32, "y", 1,
                                  sensor_msgs::msg::PointField::FLOAT32, "z", 1,
                                  sensor_msgs::msg::PointField::FLOAT32, "rgb",
                                  1, sensor_msgs::msg::PointField::FLOAT32);
     dbg_mod.resize(out.debug_points.size());
-    sensor_msgs::PointCloud2Iterator<float> dx(dbg_msg, "x"), dy(dbg_msg, "y"),
-        dz(dbg_msg, "z"), drgb(dbg_msg, "rgb");
+    sensor_msgs::PointCloud2Iterator<float> dx(*dbg_msg, "x"),
+        dy(*dbg_msg, "y"), dz(*dbg_msg, "z"), drgb(*dbg_msg, "rgb");
     for (const auto &pt : out.debug_points) {
       *dx = pt[0];
       *dy = pt[1];
@@ -285,28 +355,25 @@ void RogTerrainPerceptionNode::publishOutput(
       ++dz;
       ++drgb;
     }
-    layer_type_pub_->publish(dbg_msg);
+    layer_type_pub_->publish(std::move(dbg_msg));
   }
 
   if (pub_ground) {
-    sensor_msgs::msg::PointCloud2 g_msg;
-    fillXYZCloud(out.ground_points, config_.odom_frame, stamp, g_msg);
-    ground_pub_->publish(g_msg);
+    auto g_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    fillXYZCloud(out.ground_points, config_.odom_frame, stamp, *g_msg);
+    ground_pub_->publish(std::move(g_msg));
   }
 
   if (pub_overhead) {
-    sensor_msgs::msg::PointCloud2 ov_msg;
-    fillXYZCloud(out.overhead_points, config_.odom_frame, stamp, ov_msg);
-    overhead_pub_->publish(ov_msg);
+    auto ov_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    fillXYZCloud(out.overhead_points, config_.odom_frame, stamp, *ov_msg);
+    overhead_pub_->publish(std::move(ov_msg));
   }
 }
 
 } // namespace rog_terrain_perception
 
-int main(int argc, char **argv) {
-  rclcpp::init(argc, argv);
-  rclcpp::spin(
-      std::make_shared<rog_terrain_perception::RogTerrainPerceptionNode>());
-  rclcpp::shutdown();
-  return 0;
-}
+#include "rclcpp_components/register_node_macro.hpp"
+
+RCLCPP_COMPONENTS_REGISTER_NODE(
+    rog_terrain_perception::RogTerrainPerceptionNode)

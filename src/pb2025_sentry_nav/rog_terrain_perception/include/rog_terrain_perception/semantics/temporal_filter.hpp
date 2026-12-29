@@ -4,37 +4,22 @@
 #include <cstdint>
 #include <vector>
 
-#include "rog_terrain_perception/types/perception_types.hpp"
+#include "rog_terrain_perception/core/voxel_bitboard_map.hpp"
+#include "rog_terrain_perception/types/layer_types.hpp"
 #include "rog_terrain_perception/types/semantic_types.hpp"
 
 namespace rog_terrain_perception {
 namespace semantics {
 
-struct TemporalFilterContext {
-  int nx{0};
-  int ny{0};
-  int origin_gx{0};
-  int origin_gy{0};
-  double resolution{0.05};
-  double robot_x{0.0};
-  double robot_y{0.0};
-  double self_filter_radius{0.50};
-
-  const std::vector<SemanticType> *sem_grid{nullptr};
-  const std::vector<ColInfo> *cols{nullptr};
-  std::vector<uint8_t> *obs_confirm_cnt{nullptr};
-  std::vector<uint8_t> *obs_active{nullptr};
-  std::vector<uint8_t> *obs_sem{nullptr};
-  std::vector<float> *obs_z{nullptr};
-  std::vector<uint8_t> *ov_confirm_cnt{nullptr};
-  std::vector<uint8_t> *ov_active{nullptr};
-  std::vector<float> *ov_z{nullptr};
-  std::vector<uint8_t> *active_obs_grid{nullptr};
-};
-
-// 2-frame Schmitt-trigger temporal filter for lethal obstacles and overhead,
-// plus the self-robot mask.  State is explicitly passed in/out.
-void applyTemporalFilter(const TemporalFilterContext &ctx);
+// Stage 5: 2-frame Schmitt-trigger hysteresis (0..2, latch >=2, clear ==0)
+// for lethal obstacles and overhead structures, plus self-robot footprint mask
+// (TBB-parallel per row when enabled).
+void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
+                         double self_filter_radius, bool enable_parallel,
+                         const std::vector<SemanticType> &sem_grid,
+                         const std::vector<ActiveColumn> &active_cols,
+                         std::vector<uint8_t> &active_obs_grid,
+                         double stamp = 0.0);
 
 } // namespace semantics
 } // namespace rog_terrain_perception

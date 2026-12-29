@@ -21,7 +21,7 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, TextSubstitution
-from launch_ros.actions import Node, PushRosNamespace, SetRemap
+from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetRemap
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
 
@@ -218,6 +218,6 @@ def generate_launch_description():
     ld.add_action(start_rog_terrain_perception_cmd)
     ld.add_action(bringup_cmd)
     ld.add_action(joy_teleop_cmd)
-    ld.add_action(rviz_cmd)
+    ld.add_action(GroupAction(actions=[SetParameter("use_sim_time", use_sim_time), rviz_cmd]))
 
     return ld

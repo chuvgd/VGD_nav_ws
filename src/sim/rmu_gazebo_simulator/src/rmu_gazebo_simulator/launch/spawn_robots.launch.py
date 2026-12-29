@@ -25,9 +25,13 @@ from sdformat_tools.urdf_generator import UrdfGenerator
 from xmacro.xmacro4sdf import XMLMacro4sdf
 
 
-def lower_simulation_collisions(robot_xml):
+def lower_simulation_collisions(robot_xml, world):
     root = ElementTree.fromstring(robot_xml)
     model = root.find("model")
+    # Fortress can recreate armor visuals during the first sensor render.
+    if world == "rmuc_2026":
+        for plugin in model.findall("plugin[@filename='LightBarController']"):
+            model.remove(plugin)
     upper_links = {
         "gimbal_yaw", "gimbal_pitch", "speed_monitor",
         "front_industrial_camera", "light_indicator",
@@ -89,7 +93,7 @@ def generate_launch_description():
     for robot in robots:
         # Generate SDF from xmacro
         xmacro.generate({"global_initial_color": robot["color"]})
-        robot_xml = lower_simulation_collisions(xmacro.to_string())
+        robot_xml = lower_simulation_collisions(xmacro.to_string(), selected_world)
 
         # Generate URDF from SDF
         urdf_generator = UrdfGenerator()

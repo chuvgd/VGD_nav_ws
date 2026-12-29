@@ -3,85 +3,77 @@
 #include <algorithm>
 #include <cstring>
 
+#include "rog_terrain_perception/types/semantic_types.hpp"
+
 namespace rog_terrain_perception {
 namespace semantics {
 
-namespace {
-inline int wrapCoord(int v, int n) {
-  const int r = v % n;
-  return r < 0 ? r + n : r;
-}
-} // namespace
-
-void projectTerrain(const TerrainProjectionContext &ctx) {
-  if (!ctx.cols || !ctx.active_obs_grid || !ctx.obs_sem || !ctx.obs_z ||
-      !ctx.ov_active || !ctx.ov_z || !ctx.terrain_grid || !ctx.ground_pts ||
-      !ctx.obs_pts || !ctx.overhead_pts || !ctx.debug_pts) {
+void projectTerrain(const core::VoxelBitboardMap &map,
+                    const TerrainProjectionOptions &opts,
+                    const std::vector<ActiveColumn> &active_cols,
+                    const std::vector<uint8_t> &active_obs_grid,
+                    std::vector<int8_t> &terrain_grid,
+                    std::vector<Eigen::Vector3d> &ground_pts,
+                    std::vector<Eigen::Vector3d> &obs_pts,
+                    std::vector<Eigen::Vector3d> &overhead_pts,
+                    std::vector<std::array<float, 4>> &debug_pts) {
+  const int nx = map.nx_;
+  const int ny = map.ny_;
+  const size_t ny_sz = static_cast<size_t>(ny);
+  const size_t total = static_cast<size_t>(nx) * ny_sz;
+  if (active_cols.size() < total || active_obs_grid.size() < total) {
     return;
   }
-  const int nx = ctx.nx;
-  const int ny = ctx.ny;
-  const int origin_gx = ctx.origin_gx;
-  const int origin_gy = ctx.origin_gy;
-  const double resolution = ctx.resolution;
-  const double r_x = ctx.robot_x;
-  const double r_y = ctx.robot_y;
-  const double r_z = ctx.robot_z;
-  const size_t ny_sz = static_cast<size_t>(ny);
-  const double self_r_sq = ctx.self_filter_radius * ctx.self_filter_radius;
-  const bool pub_ground = ctx.pub_ground;
-  const bool pub_overhead = ctx.pub_overhead;
-  const bool pub_debug = ctx.pub_debug;
-  const auto &cols = *ctx.cols;
-  const auto &active_obs_grid = *ctx.active_obs_grid;
-  const auto &obs_sem = *ctx.obs_sem;
-  const auto &obs_z = *ctx.obs_z;
-  const auto &ov_active = *ctx.ov_active;
-  const auto &ov_z = *ctx.ov_z;
-  auto &terrain_grid = *ctx.terrain_grid;
-  auto &ground_pts = *ctx.ground_pts;
-  auto &obs_pts = *ctx.obs_pts;
-  auto &overhead_pts = *ctx.overhead_pts;
-  auto &debug_pts = *ctx.debug_pts;
-  std::fill(terrain_grid.begin(), terrain_grid.end(), -1);
-  ground_pts.clear();
-  obs_pts.clear();
-  overhead_pts.clear();
-  debug_pts.clear();
-  // Stage 4b: Emit OccupancyGrid & PointCloud2 buffers with post-hysteresis
-  // isolated-speck suppression (>= 1 active 8-neighbor required for lethal).
-  std::fill(terrain_grid.begin(), terrain_grid.end(), -1);
+
+  terrain_grid.resize(total);
+  std::memset(terrain_grid.data(), -1, total);
   ground_pts.clear();
   obs_pts.clear();
   overhead_pts.clear();
   debug_pts.clear();
 
+  const double res = map.resolution_;
+  const double self_r_sq = opts.self_filter_radius * opts.self_filter_radius;
+  const bool emit_soft = opts.enable_soft_slope_cost;
+
   for (int ix = 0; ix < nx; ++ix) {
-    const int gx = origin_gx + ix;
-    const int wx_idx = wrapCoord(gx, nx);
-    const double cell_wx = (static_cast<double>(gx) + 0.5) * resolution;
+    const int gx = map.origin_gx_ + ix;
+    const int wx_idx = core::VoxelBitboardMap::wrapCoord(gx, nx);
+    const double cell_wx = (static_cast<double>(gx) + 0.5) * res;
+    const double rdx = cell_wx - opts.robot_x;
+    const double rdx_sq = rdx * rdx;
     const size_t row_off = static_cast<size_t>(ix) * ny_sz;
     const size_t ring_row_off = static_cast<size_t>(wx_idx) * ny_sz;
 
     for (int iy = 0; iy < ny; ++iy) {
-      const int gy = origin_gy + iy;
-      const int wy_idx = wrapCoord(gy, ny);
-      const double cell_wy = (static_cast<double>(gy) + 0.5) * resolution;
       const size_t c_idx = row_off + static_cast<size_t>(iy);
-      const size_t r_cidx = ring_row_off + static_cast<size_t>(wy_idx);
+      const ActiveColumn &ac = active_cols[c_idx];
+      const uint8_t raw_obs = active_obs_grid[c_idx];
 
-      bool confirmed_lethal = (active_obs_grid[c_idx] != 0);
-      // Explicit self-robot mask in Stage 4b (guarantees 0 self-robot leaks)
-      const double rdx_b = cell_wx - r_x;
-      const double rdy_b = cell_wy - r_y;
-      if (rdx_b * rdx_b + rdy_b * rdy_b < self_r_sq) {
-        confirmed_lethal = false;
+      // Fast skip for completely empty untouched cells when not emitting free.
+      if (!raw_obs && !ac.has_surface && !ac.has_overhead &&
+          !opts.emit_free_cells) {
+        const int gy = map.origin_gy_ + iy;
+        const int wy_idx = core::VoxelBitboardMap::wrapCoord(gy, ny);
+        if (map.ov_active_[ring_row_off + static_cast<size_t>(wy_idx)] == 0) {
+          continue;
+        }
       }
+
+      const int gy = map.origin_gy_ + iy;
+      const int wy_idx = core::VoxelBitboardMap::wrapCoord(gy, ny);
+      const double cell_wy = (static_cast<double>(gy) + 0.5) * res;
+      const double rdy = cell_wy - opts.robot_y;
+      const size_t r_cidx = ring_row_off + static_cast<size_t>(wy_idx);
+      const size_t grid_idx =
+          static_cast<size_t>(iy) * static_cast<size_t>(nx) +
+          static_cast<size_t>(ix);
+
+      const bool inside_self = (rdx_sq + rdy * rdy) < self_r_sq;
+      bool confirmed_lethal = (!inside_self && raw_obs != 0);
+
+      // Post-hysteresis 8-neighbor isolated-speck suppression.
       if (confirmed_lethal) {
-        // Post-hysteresis 8-neighbor speck filter: require >= 1 active
-        // 8-neighbor (kills lone 1-cell noise specks while preserving sparse
-        // boxes, thin wall edges, and steps; 2-frame Schmitt trigger already
-        // blocks 1-frame transient noise).
         int active_nbr_cnt = 0;
         for (int dx = -1; dx <= 1 && active_nbr_cnt < 1; ++dx) {
           const int nix = ix + dx;
@@ -98,7 +90,7 @@ void projectTerrain(const TerrainProjectionContext &ctx) {
               continue;
             }
             if (active_obs_grid[nrow + static_cast<size_t>(niy)] != 0) {
-              active_nbr_cnt++;
+              ++active_nbr_cnt;
               break;
             }
           }
@@ -108,21 +100,24 @@ void projectTerrain(const TerrainProjectionContext &ctx) {
         }
       }
 
-      const ColInfo &ci = cols[c_idx];
+      // Self-zone memory is diagnostic only. Never clear obstacles from it.
+      if (inside_self && opts.pub_overhead && map.ov_active_[r_cidx]) {
+        overhead_pts.emplace_back(cell_wx, cell_wy, map.ov_z_[r_cidx]);
+      }
       const bool confirmed_overhead =
-          (!confirmed_lethal && ov_active[r_cidx] != 0);
+          (!confirmed_lethal && !inside_self && map.ov_active_[r_cidx] != 0);
 
       SemanticType vis_sem = SemanticType::UNKNOWN;
-      float z_vis = static_cast<float>(r_z + 0.03);
+      float z_vis = static_cast<float>(opts.robot_z + 0.03);
+      uint8_t vis_soft = 0;
 
       if (confirmed_lethal) {
-        // ROS OccupancyGrid row-major layout: data[iy * width + ix]
-        terrain_grid[static_cast<size_t>(iy) * static_cast<size_t>(nx) +
-                     static_cast<size_t>(ix)] = 100;
-        const double oz = static_cast<double>(obs_z[r_cidx]);
+        terrain_grid[grid_idx] = 100;
+        const double oz = static_cast<double>(map.obs_z_[r_cidx]);
         obs_pts.emplace_back(cell_wx, cell_wy, oz);
 
-        const SemanticType latched = static_cast<SemanticType>(obs_sem[r_cidx]);
+        const SemanticType latched =
+            static_cast<SemanticType>(map.obs_sem_[r_cidx]);
         vis_sem = (latched == SemanticType::BODY_OBSTACLE ||
                    latched == SemanticType::DROP_OFF ||
                    latched == SemanticType::STEEP_SLOPE)
@@ -130,30 +125,53 @@ void projectTerrain(const TerrainProjectionContext &ctx) {
                       : SemanticType::BODY_OBSTACLE;
         z_vis = static_cast<float>(oz + 0.03);
       } else if (confirmed_overhead) {
-        const double ovz = static_cast<double>(ov_z[r_cidx]);
-        if (pub_overhead) {
+        if (ac.has_surface && emit_soft && ac.slope_cost > 0) {
+          terrain_grid[grid_idx] = static_cast<int8_t>(ac.slope_cost);
+        } else if (opts.emit_free_cells) {
+          terrain_grid[grid_idx] = 0;
+        }
+        const double ovz = static_cast<double>(map.ov_z_[r_cidx]);
+        if (opts.pub_overhead) {
           overhead_pts.emplace_back(cell_wx, cell_wy, ovz);
         }
-        if (ci.valid && ci.has_surface && pub_ground) {
-          ground_pts.emplace_back(ci.wx, ci.wy, ci.z_surf);
+        if (ac.has_surface && opts.pub_ground) {
+          ground_pts.emplace_back(cell_wx, cell_wy,
+                                  static_cast<double>(ac.surface_z));
         }
         vis_sem = SemanticType::TUNNEL_OVERHEAD;
         z_vis = static_cast<float>(ovz);
-      } else if (ci.valid && ci.has_surface) {
-        if (pub_ground) {
-          ground_pts.emplace_back(ci.wx, ci.wy, ci.z_surf);
+      } else if (ac.has_surface) {
+        if (!inside_self && emit_soft && ac.slope_cost > 0) {
+          terrain_grid[grid_idx] = static_cast<int8_t>(ac.slope_cost);
+          vis_soft = ac.slope_cost;
+        } else if (opts.emit_free_cells) {
+          terrain_grid[grid_idx] = 0;
+        }
+        if (opts.pub_ground) {
+          ground_pts.emplace_back(cell_wx, cell_wy,
+                                  static_cast<double>(ac.surface_z));
         }
         vis_sem = SemanticType::SURFACE;
-        z_vis = static_cast<float>(ci.z_surf + 0.03);
+        z_vis = ac.surface_z + 0.03f;
+      } else if (opts.emit_free_cells && inside_self) {
+        terrain_grid[grid_idx] = 0;
       }
 
-      if (pub_debug && vis_sem != SemanticType::UNKNOWN) {
+      if (opts.pub_debug && vis_sem != SemanticType::UNKNOWN) {
         uint8_t r = 0, g = 0, b = 0;
         switch (vis_sem) {
         case SemanticType::SURFACE:
-          r = 40;
-          g = 220;
-          b = 40;
+          if (vis_soft > 0) {
+            // Smoothly tint navigable slopes from green -> warm yellow-green.
+            const int t = std::min(100, static_cast<int>(vis_soft) * 2);
+            r = static_cast<uint8_t>(40 + (180 * t) / 100);
+            g = 215;
+            b = 35;
+          } else {
+            r = 40;
+            g = 220;
+            b = 40;
+          }
           break;
         case SemanticType::BODY_OBSTACLE:
           r = 240;

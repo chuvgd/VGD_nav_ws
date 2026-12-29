@@ -1,15 +1,9 @@
 #include "rog_terrain_perception/pipeline/terrain_pipeline.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <limits>
 
-#include "rog_terrain_perception/core/ground_estimator.hpp"
-#include "rog_terrain_perception/core/ray_visibility.hpp"
-#include "rog_terrain_perception/semantics/column_classifier.hpp"
-#include "rog_terrain_perception/semantics/overhead_components.hpp"
-#include "rog_terrain_perception/semantics/overhead_memory.hpp"
-#include "rog_terrain_perception/semantics/slope_drop.hpp"
 #include "rog_terrain_perception/semantics/temporal_filter.hpp"
 #include "rog_terrain_perception/semantics/terrain_projection.hpp"
 
@@ -17,89 +11,93 @@ namespace rog_terrain_perception {
 namespace pipeline {
 
 namespace {
-inline int wrapCoord(int v, int n) {
-  const int r = v % n;
-  return r < 0 ? r + n : r;
+inline double elapsedUs(std::chrono::steady_clock::time_point t0,
+                        std::chrono::steady_clock::time_point t1) {
+  return std::chrono::duration<double, std::micro>(t1 - t0).count();
 }
 } // namespace
 
 void TerrainPipeline::initialize(const TerrainConfig &config) {
   config_ = config;
   map_.initialize(config_);
+
   const size_t total_cols =
       static_cast<size_t>(map_.nx_) * static_cast<size_t>(map_.ny_);
 
-  bin_max_range_.assign(static_cast<size_t>(kAzBins * kElBins), 0.0f);
-  ground_z_.assign(total_cols, 0.0);
-  ground_z_smooth_.assign(total_cols, 0.0);
-  ground_valid_.assign(total_cols, 0);
-  ground_gap_dist_.assign(total_cols, 255);
-  bfs_queue_.reserve(total_cols);
-  float_visited_.assign(total_cols, 0);
-  float_comp_cells_.reserve(1024);
-  raw_body_obs_.assign(total_cols, 0);
-  z_smooth_.assign(total_cols, 0.0);
-  z_smooth_valid_.assign(total_cols, 0);
+  ray_endpoints_.clear();
+  ray_endpoints_.reserve(16384);
+  boundary_dedup_.fill(BoundarySlot{});
+  boundary_dedup_gen_ = 0;
+
+  active_cols_.assign(total_cols, ActiveColumn{});
   sem_grid_.assign(total_cols, SemanticType::UNKNOWN);
   active_obs_grid_.assign(total_cols, 0);
+
   terrain_grid_buf_.assign(total_cols, -1);
   ground_pts_buf_.reserve(8192);
   obs_pts_buf_.reserve(4096);
   overhead_pts_buf_.reserve(1024);
   debug_pts_buf_.reserve(8192);
 
-  for (int dx = -kSlopeRadius; dx <= kSlopeRadius; ++dx) {
-    for (int dy = -kSlopeRadius; dy <= kSlopeRadius; ++dy) {
-      const int idx = (dx + kSlopeRadius) * kSlopeSize + (dy + kSlopeRadius);
+  // Resolution-independent physical slope window (~0.15 m half-width;
+  // at 5 cm -> radius 3 (7x7); at 2.5 cm -> radius 6 (13x13)).
+  slope_radius_ =
+      std::clamp(static_cast<int>(std::lround(0.15 / map_.resolution_)), 2, 6);
+  const int slope_size = 2 * slope_radius_ + 1;
+  nbr_dist_lut_.assign(
+      static_cast<size_t>(slope_size) * static_cast<size_t>(slope_size), 0.0);
+  for (int dx = -slope_radius_; dx <= slope_radius_; ++dx) {
+    for (int dy = -slope_radius_; dy <= slope_radius_; ++dy) {
+      const int idx = (dx + slope_radius_) * slope_size + (dy + slope_radius_);
       nbr_dist_lut_[static_cast<size_t>(idx)] =
           std::hypot(static_cast<double>(dx), static_cast<double>(dy)) *
           map_.resolution_;
     }
   }
+
   time_origin_set_ = false;
   time_origin_sec_ = 0.0;
-  has_semantic_ = false;
-  last_semantic_sec_ = 0.0;
+  has_last_stamp_ = false;
+  last_stamp_sec_ = 0.0;
+  has_published_ = false;
+  last_publish_sec_ = 0.0;
+  has_last_decay_ = false;
+  last_decay_sec_ = 0.0;
+}
+
+void TerrainPipeline::updateRuntimeConfig(const TerrainConfig &config) {
+  config_ = config;
+  map_.updateConfig(config_);
 }
 
 bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
                                    TerrainPipelineOutput &output) {
-  auto &nx_ = map_.nx_;
-  auto &ny_ = map_.ny_;
-  auto &nz_ = map_.nz_;
-  auto &half_nx_ = map_.half_nx_;
-  auto &half_ny_ = map_.half_ny_;
-  auto &origin_gx_ = map_.origin_gx_;
-  auto &origin_gy_ = map_.origin_gy_;
-  auto &origin_gz_ = map_.origin_gz_;
-  auto &window_initialized_ = map_.window_initialized_;
-  auto &resolution_ = map_.resolution_;
-  auto &inv_resolution_ = map_.inv_resolution_;
-  auto &frame_id_ = map_.frame_id_;
-  auto &log_odds_ = map_.log_odds_;
-  auto &last_hit_frame_ = map_.last_hit_frame_;
-  auto &last_miss_frame_ = map_.last_miss_frame_;
-  auto &last_hit_time_ = map_.last_hit_time_;
-  auto &last_miss_time_ = map_.last_miss_time_;
-  auto &col_occ_count_ = map_.col_occ_count_;
-  auto &obs_confirm_cnt_ = map_.obs_confirm_cnt_;
-  auto &obs_active_ = map_.obs_active_;
-  auto &obs_sem_ = map_.obs_sem_;
-  auto &obs_z_ = map_.obs_z_;
-  auto &ov_confirm_cnt_ = map_.ov_confirm_cnt_;
-  auto &ov_active_ = map_.ov_active_;
-  auto &ov_z_ = map_.ov_z_;
-  auto &wz_lut_ = map_.wz_lut_;
-  auto &z_world_lut_ = map_.z_world_lut_;
-  auto &cols_ = map_.cols_;
-
+  using Clock = std::chrono::steady_clock;
+  const auto t_start = Clock::now();
   output.valid = false;
+  output.timings = PipelineTimings{};
+
+  // Reset cleanly on backward timestamp jumps (rosbag replay / restart).
+  if (has_last_stamp_ && input.stamp_sec + 1e-3 < last_stamp_sec_) {
+    map_.reset();
+    time_origin_sec_ = input.stamp_sec;
+    time_origin_set_ = true;
+    has_published_ = false;
+    last_publish_sec_ = input.stamp_sec;
+    has_last_decay_ = false;
+    last_decay_sec_ = input.stamp_sec;
+  }
   if (!time_origin_set_) {
     time_origin_sec_ = input.stamp_sec;
     time_origin_set_ = true;
   }
-  const float cur_time_rel =
-      static_cast<float>(input.stamp_sec - time_origin_sec_);
+  last_stamp_sec_ = input.stamp_sec;
+  has_last_stamp_ = true;
+
+  const double rel_sec = std::max(0.0, input.stamp_sec - time_origin_sec_);
+  const uint16_t cur_tick = static_cast<uint16_t>(
+      static_cast<uint64_t>(std::floor(rel_sec * 100.0)) & 0xFFFFu);
+
   const double r_x = input.rx;
   const double r_y = input.ry;
   const double r_z = input.rz;
@@ -108,57 +106,52 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const double sz = input.sz;
 
   const int new_ox =
-      static_cast<int>(std::floor(r_x * inv_resolution_)) - half_nx_;
+      static_cast<int>(std::floor(r_x * map_.inv_resolution_)) - map_.half_nx_;
   const int new_oy =
-      static_cast<int>(std::floor(r_y * inv_resolution_)) - half_ny_;
+      static_cast<int>(std::floor(r_y * map_.inv_resolution_)) - map_.half_ny_;
   const int new_oz = static_cast<int>(
-      std::floor((r_z - config_.z_lower_margin) * inv_resolution_));
+      std::floor((r_z - config_.z_lower_margin) * map_.inv_resolution_z_));
   map_.slideWindow(new_ox, new_oy, new_oz);
   map_.clearSelfCylinder(r_x, r_y, r_z);
 
-  frame_id_++;
-  if (frame_id_ == 0) {
-    std::fill(last_hit_frame_.begin(), last_hit_frame_.end(), 0);
-    std::fill(last_miss_frame_.begin(), last_miss_frame_.end(), 0);
-    frame_id_ = 1;
-  }
-  if (config_.enable_angular_clearing && input.have_sensor_origin) {
-    std::fill(bin_max_range_.begin(), bin_max_range_.end(), 0.0f);
-  }
+  const uint8_t frame_tag = map_.nextFrameTag();
+  const bool do_raycast = config_.enable_raycasting && input.have_sensor_origin;
 
-  core::RayVisibilityConfig ray_cfg;
-  ray_cfg.l_miss = config_.l_miss;
-  ray_cfg.l_miss_ray = config_.l_miss_ray;
-  ray_cfg.l_min = config_.l_min;
-  ray_cfg.l_occ_thresh = config_.l_occ_thresh;
-  ray_cfg.min_clearance = config_.min_clearance;
-  ray_cfg.angular_clear_range = config_.angular_clear_range;
-  ray_cfg.angular_clear_margin = config_.angular_clear_margin;
-  ray_cfg.angular_clear_min_age = config_.angular_clear_min_age;
-  core::RayVisibilityContext ray_ctx;
-  ray_ctx.nx = nx_;
-  ray_ctx.ny = ny_;
-  ray_ctx.nz = nz_;
-  ray_ctx.origin_gx = origin_gx_;
-  ray_ctx.origin_gy = origin_gy_;
-  ray_ctx.origin_gz = origin_gz_;
-  ray_ctx.resolution = resolution_;
-  ray_ctx.inv_resolution = inv_resolution_;
-  ray_ctx.frame_id = frame_id_;
-  ray_ctx.log_odds = &log_odds_;
-  ray_ctx.last_hit_frame = &last_hit_frame_;
-  ray_ctx.last_miss_frame = &last_miss_frame_;
-  ray_ctx.last_hit_time = &last_hit_time_;
-  ray_ctx.last_miss_time = &last_miss_time_;
-  ray_ctx.col_occ_count = &col_occ_count_;
-  ray_ctx.wz_lut = &wz_lut_;
-  ray_ctx.z_world_lut = &z_world_lut_;
-  ray_ctx.bin_max_range = &bin_max_range_;
+  // O(1) reset of L1-resident out-of-range ray deduplication table.
+  if (do_raycast) {
+    if (++boundary_dedup_gen_ == 0) {
+      boundary_dedup_.fill(BoundarySlot{});
+      boundary_dedup_gen_ = 1;
+    }
+  }
+  auto isDuplicateBoundaryRay = [&](int egx, int egy, int egz) -> bool {
+    const uint64_t key =
+        (static_cast<uint64_t>(static_cast<uint32_t>(egx)) << 42) ^
+        (static_cast<uint64_t>(static_cast<uint32_t>(egy)) << 21) ^
+        static_cast<uint64_t>(static_cast<uint32_t>(egz));
+    size_t slot = static_cast<size_t>((key * 11400714819323198485ULL) >> 51) &
+                  kBoundaryDedupMask;
+    for (int probe = 0; probe < 8; ++probe) {
+      BoundarySlot &entry = boundary_dedup_[slot];
+      if (entry.gen != boundary_dedup_gen_) {
+        entry.gen = boundary_dedup_gen_;
+        entry.key = key;
+        return false;
+      }
+      if (entry.key == key) {
+        return true;
+      }
+      slot = (slot + 1) & kBoundaryDedupMask;
+    }
+    return false;
+  };
 
   const double max_range_sq = config_.max_data_range * config_.max_data_range;
   const double self_radius_sq =
       config_.self_filter_radius * config_.self_filter_radius;
 
+  // Stage 1a (Pass 1): Order-independent endpoint hit marking + deduplication.
+  ray_endpoints_.clear();
   for (const auto &pt : input.points_odom) {
     const double px = pt.x();
     const double py = pt.y();
@@ -180,485 +173,147 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
     if (dist_sq < 0.04) {
       continue;
     }
-    const double dist = std::sqrt(dist_sq);
-    if (config_.enable_angular_clearing && input.have_sensor_origin) {
-      int az_bin = 0, el_bin = 0;
-      if (core::computeAngularBin(dx, dy, dz, dist, kAzBins, kElBins, kElMinDeg,
-                                  kElStepDeg, az_bin, el_bin)) {
-        float &bin_r =
-            bin_max_range_[static_cast<size_t>(el_bin * kAzBins + az_bin)];
-        const float clamped_r =
-            static_cast<float>(std::min(dist, config_.max_data_range));
-        if (clamped_r > bin_r) {
-          bin_r = clamped_r;
-        }
-      }
-    }
+
     bool mark_hit = true;
     double ex = px, ey = py, ez = pz;
     if (dist_sq > max_range_sq) {
       mark_hit = false;
-      const double scale = config_.max_data_range / dist;
+      const double scale = config_.max_data_range / std::sqrt(dist_sq);
       ex = sx + dx * scale;
       ey = sy + dy * scale;
       ez = sz + dz * scale;
     }
-    const int egx = static_cast<int>(std::floor(ex * inv_resolution_));
-    const int egy = static_cast<int>(std::floor(ey * inv_resolution_));
-    const int egz = static_cast<int>(std::floor(ez * inv_resolution_));
-    bool has_in_grid_hit = false;
-    bool already_cast_to_endpoint = false;
-    if (mark_hit && egx >= origin_gx_ && egx < origin_gx_ + nx_ &&
-        egy >= origin_gy_ && egy < origin_gy_ + ny_ && egz >= origin_gz_ &&
-        egz < origin_gz_ + nz_) {
-      has_in_grid_hit = true;
-      const size_t cidx = map_.colIndex(egx, egy);
-      const size_t eidx = cidx * static_cast<size_t>(nz_) +
-                          static_cast<size_t>(wrapCoord(egz, nz_));
-      if (last_hit_frame_[eidx] == frame_id_) {
-        already_cast_to_endpoint = true;
-      } else {
-        last_hit_frame_[eidx] = frame_id_;
-        last_hit_time_[eidx] = cur_time_rel;
-        const int16_t prev = log_odds_[eidx];
-        const int16_t next = static_cast<int16_t>(std::min<int>(
-            config_.l_max, static_cast<int>(prev) + config_.l_hit));
-        log_odds_[eidx] = next;
-        if (prev < config_.l_occ_thresh && next >= config_.l_occ_thresh) {
-          col_occ_count_[cidx]++;
-        }
-      }
-    }
-    if (config_.enable_raycasting && input.have_sensor_origin &&
-        !already_cast_to_endpoint) {
-      core::castRayDDA(ray_ctx, ray_cfg, sx, sy, sz, ex, ey, ez, egx, egy, egz,
-                       has_in_grid_hit, cur_time_rel);
-    }
-  }
-  if (config_.enable_angular_clearing && input.have_sensor_origin) {
-    core::clearDynamicObstaclesAngular(ray_ctx, ray_cfg, sx, sy, sz, r_z,
-                                       cur_time_rel);
-  }
+    const int egx = static_cast<int>(std::floor(ex * map_.inv_resolution_));
+    const int egy = static_cast<int>(std::floor(ey * map_.inv_resolution_));
+    const int egz = static_cast<int>(std::floor(ez * map_.inv_resolution_z_));
 
-  // The map/raycast above always follows the incoming cloud.  Semantic
-  // processing below is rate-limited independently of publishing.
-  const double min_semantic_dt = 1.0 / std::max(1.0, config_.semantic_rate);
-  if (!has_semantic_ ||
-      (input.stamp_sec - last_semantic_sec_) >= min_semantic_dt - 1e-3 ||
-      input.stamp_sec < last_semantic_sec_) {
-    has_semantic_ = true;
-    last_semantic_sec_ = input.stamp_sec;
-  } else {
+    const bool in_grid =
+        (egx >= map_.origin_gx_ && egx < map_.origin_gx_ + map_.nx_ &&
+         egy >= map_.origin_gy_ && egy < map_.origin_gy_ + map_.ny_ &&
+         egz >= map_.origin_gz_ && egz < map_.origin_gz_ + map_.nz_);
+
+    if (mark_hit && in_grid) {
+      const bool first_hit = map_.markHit(egx, egy, egz, frame_tag, cur_tick,
+                                          ez * map_.inv_resolution_z_ - egz);
+      if (do_raycast && first_hit) {
+        ray_endpoints_.push_back({ex, ey, ez, egx, egy, egz, true});
+      }
+    } else if (do_raycast && !isDuplicateBoundaryRay(egx, egy, egz)) {
+      ray_endpoints_.push_back({ex, ey, ez, egx, egy, egz, false});
+    }
+  }
+  const auto t_hits = Clock::now();
+
+  // Stage 1b (Pass 2): Parallel / sequential DDA free-space raycasting.
+  if (do_raycast && !ray_endpoints_.empty()) {
+    core::castRaysBatch(map_, sx, sy, sz, r_z, config_.min_clearance,
+                        ray_endpoints_, frame_tag, config_.enable_parallel,
+                        &ray_scratch_);
+  }
+  const auto t_ray = Clock::now();
+
+  const double min_pub_dt = 1.0 / std::max(0.5, config_.publish_rate);
+  const bool will_publish =
+      !has_published_ ||
+      (input.stamp_sec - last_publish_sec_) >= min_pub_dt - 1e-3;
+  const double semantic_dt =
+      1.0 / std::max(config_.publish_rate, config_.semantic_rate);
+  if (!map_.window_initialized_ ||
+      (!will_publish && has_last_decay_ &&
+       input.stamp_sec - last_decay_sec_ < semantic_dt - 1e-3)) {
     return false;
   }
 
-  if (!window_initialized_) {
+  const double decay_dt =
+      has_last_decay_ ? std::clamp(input.stamp_sec - last_decay_sec_, 0.0, 2.0)
+                      : min_pub_dt;
+  has_last_decay_ = true;
+  last_decay_sec_ = input.stamp_sec;
+
+  // Stage 1c: Sparse dt-scaled temporal decay (visits ONLY set bits).
+  map_.applySparseDecay(r_z, cur_tick, decay_dt);
+  const auto t_decay = Clock::now();
+
+  // Stage 2: Parallel bitwise multi-layer Z-interval extraction.
+  semantics::extractColumnLayers(map_, config_, multi_layer_scratch_.col_layers,
+                                 &multi_layer_scratch_.col_layer_count);
+  const auto t_layers = Clock::now();
+
+  // Stage 3: 3D robot-seeded 0-1 BFS traversability + obstacle/overhead split.
+  semantics::solveMultiLayerTraversability(map_, config_, r_x, r_y, r_z,
+                                           multi_layer_scratch_, active_cols_);
+  const auto t_bfs = Clock::now();
+
+  // Stage 4: Parallel active-layer slope, soft traversal cost & drop-off.
+  semantics::classifySlopeDrop(map_.nx_, map_.ny_, map_.origin_gx_,
+                               map_.origin_gy_, map_.resolution_, r_x, r_y,
+                               slope_radius_, nbr_dist_lut_, active_cols_,
+                               config_, slope_scratch_, sem_grid_);
+  const auto t_slope = Clock::now();
+
+  // Stage 5: 2-frame Schmitt-trigger temporal hysteresis.
+  semantics::applyTemporalFilter(
+      map_, r_x, r_y, config_.self_filter_radius, config_.enable_parallel,
+      sem_grid_, active_cols_, active_obs_grid_, input.stamp_sec);
+
+  if (!will_publish)
     return false;
-  }
-  const bool pub_debug = input.pub_debug;
-  const bool pub_ground = input.pub_ground;
-  const bool pub_overhead = input.pub_overhead;
-  const double grid_origin_x = static_cast<double>(origin_gx_) * resolution_;
-  const double grid_origin_y = static_cast<double>(origin_gy_) * resolution_;
+  has_published_ = true;
+  last_publish_sec_ = input.stamp_sec;
+  // Stage 6: Nav2 OccupancyGrid (with optional soft slope cost) & PointCloud2.
+  semantics::TerrainProjectionOptions proj_opts;
+  proj_opts.robot_x = r_x;
+  proj_opts.robot_y = r_y;
+  proj_opts.robot_z = r_z;
+  proj_opts.self_filter_radius = config_.self_filter_radius;
+  proj_opts.emit_free_cells = config_.emit_free_cells;
+  proj_opts.enable_soft_slope_cost = config_.enable_soft_slope_cost;
+  proj_opts.pub_ground = input.pub_ground;
+  proj_opts.pub_overhead = input.pub_overhead;
+  proj_opts.pub_debug = input.pub_debug;
+  semantics::projectTerrain(map_, proj_opts, active_cols_, active_obs_grid_,
+                            terrain_grid_buf_, ground_pts_buf_, obs_pts_buf_,
+                            overhead_pts_buf_, debug_pts_buf_);
+  const auto t_end = Clock::now();
 
-  const float g_keep_t =
-      static_cast<float>(std::max(0.0, config_.ground_decay_keep));
-  const float g_clear_t =
-      static_cast<float>(std::max(0.0, config_.ground_decay_clear));
-  const float b_keep_t =
-      static_cast<float>(std::max(0.0, config_.body_decay_keep));
-  const float b_clear_t =
-      static_cast<float>(std::max(0.0, config_.body_decay_clear));
-
-  for (int i = 0; i < nz_; ++i) {
-    const int gz = origin_gz_ + i;
-    wz_lut_[static_cast<size_t>(i)] = wrapCoord(gz, nz_);
-    z_world_lut_[static_cast<size_t>(i)] =
-        (static_cast<double>(gz) + 0.5) * resolution_;
-  }
-
-  const size_t ny_sz = static_cast<size_t>(ny_);
-  const size_t nz_sz = static_cast<size_t>(nz_);
-  const size_t total_cols = static_cast<size_t>(nx_) * ny_sz;
-
-  // Every per-column field (including the first-body/overhead points) is
-  // per-frame evidence.  Resetting the whole struct prevents a previous
-  // frame's BODY/overhead point from leaking into this frame when the column
-  // is not reclassified.
-  for (size_t i = 0; i < total_cols; ++i) {
-    cols_[i] = ColInfo{};
-  }
-
-  // Stage 1: Split temporal decay (ground slow, elevated body faster) +
-  // build compact 64-bit vertical occupancy mask per column.
-  for (int ix = 0; ix < nx_; ++ix) {
-    const int gx = origin_gx_ + ix;
-    const int wx_idx = wrapCoord(gx, nx_);
-    const double wx = (static_cast<double>(gx) + 0.5) * resolution_;
-    const size_t row_off = static_cast<size_t>(ix) * ny_sz;
-
-    for (int iy = 0; iy < ny_; ++iy) {
-      const int gy = origin_gy_ + iy;
-      const int wy_idx = wrapCoord(gy, ny_);
-      const size_t cidx =
-          static_cast<size_t>(wx_idx) * ny_sz + static_cast<size_t>(wy_idx);
-      if (col_occ_count_[cidx] == 0) {
-        continue;
-      }
-
-      const size_t base_idx = cidx * nz_sz;
-      int first_zi = -1;
-      double first_z = 0.0;
-      uint64_t mask = 0;
-      uint64_t known_mask = 0;
-      float max_hit_t = 0.0f;
-
-      for (int zi = 0; zi < nz_; ++zi) {
-        const size_t vidx =
-            base_idx + static_cast<size_t>(wz_lut_[static_cast<size_t>(zi)]);
-        if (log_odds_[vidx] != 0) {
-          known_mask |= (uint64_t{1} << zi);
-        }
-        if (log_odds_[vidx] < config_.l_occ_thresh) {
-          continue;
-        }
-
-        const double wz = z_world_lut_[static_cast<size_t>(zi)];
-        const bool is_ground_layer =
-            (first_zi < 0 && wz <= r_z + 0.45) ||
-            (first_zi >= 0 && wz <= first_z + config_.min_clearance);
-        const float keep_t = is_ground_layer ? g_keep_t : b_keep_t;
-        const float clear_t = is_ground_layer ? g_clear_t : b_clear_t;
-
-        if (clear_t > 0.0f) {
-          float age = cur_time_rel - last_hit_time_[vidx];
-          if (age < 0.0f) {
-            last_hit_time_[vidx] = cur_time_rel;
-            age = 0.0f;
-          }
-          if (age > clear_t) {
-            log_odds_[vidx] = 0;
-            last_hit_time_[vidx] = 0.0f;
-            if (col_occ_count_[cidx] > 0) {
-              col_occ_count_[cidx]--;
-            }
-            continue;
-          } else if (age > keep_t) {
-            const int16_t step_decay = is_ground_layer ? 2 : 4;
-            const int16_t decayed = static_cast<int16_t>(
-                std::max<int>(0, static_cast<int>(log_odds_[vidx]) -
-                                     static_cast<int>(step_decay)));
-            log_odds_[vidx] = decayed;
-            if (decayed < config_.l_occ_thresh) {
-              if (col_occ_count_[cidx] > 0) {
-                col_occ_count_[cidx]--;
-              }
-              continue;
-            }
-          }
-        }
-
-        if (first_zi < 0) {
-          first_zi = zi;
-          first_z = wz;
-        }
-        mask |= (uint64_t{1} << zi);
-        if (last_hit_time_[vidx] > max_hit_t) {
-          max_hit_t = last_hit_time_[vidx];
-        }
-      }
-
-      if (mask != 0) {
-        ColInfo &ci = cols_[row_off + static_cast<size_t>(iy)];
-        ci.valid = true;
-        ci.wx = wx;
-        ci.wy = (static_cast<double>(gy) + 0.5) * resolution_;
-        ci.z_low = first_z;
-        ci.z_surf = first_z;
-        ci.col_last_hit_time = max_hit_t;
-        ci.occ_mask = mask;
-        ci.known_mask = known_mask;
-        ci.known_count = __builtin_popcountll(known_mask);
-      }
+  size_t occ_cols = 0;
+  for (uint64_t b : map_.col_occ_bits_) {
+    if (b != 0) {
+      ++occ_cols;
     }
   }
-
-  core::GroundEstimationContext ground_ctx;
-  ground_ctx.nx = nx_;
-  ground_ctx.ny = ny_;
-  ground_ctx.nz = nz_;
-  ground_ctx.origin_gx = origin_gx_;
-  ground_ctx.origin_gy = origin_gy_;
-  ground_ctx.origin_gz = origin_gz_;
-  ground_ctx.resolution = resolution_;
-  ground_ctx.inv_resolution = inv_resolution_;
-  ground_ctx.robot_x = r_x;
-  ground_ctx.robot_y = r_y;
-  ground_ctx.robot_z = r_z;
-  ground_ctx.robot_height = config_.robot_height;
-  ground_ctx.step_height_thresh = config_.step_height_thresh;
-  ground_ctx.cols = &cols_;
-  ground_ctx.wz_lut = &wz_lut_;
-  ground_ctx.z_world_lut = &z_world_lut_;
-  ground_ctx.log_odds = &log_odds_;
-  ground_ctx.last_miss_time = &last_miss_time_;
-  core::estimateGround(ground_ctx, ground_z_, ground_z_smooth_, ground_valid_,
-                       ground_gap_dist_, bfs_queue_);
-  for (size_t i = 0; i < total_cols; ++i) {
-    cols_[i].ground_z = ground_valid_[i]
-                            ? ground_z_smooth_[i]
-                            : std::numeric_limits<double>::quiet_NaN();
-  }
-
-  // Current floor under the robot: robust average of nearby valid ground.
-  // Used only by the optional floating-run structural test.
-  double robot_ground_z = 0.0;
-  bool has_robot_ground = false;
-  {
-    const double g_radius =
-        std::max(0.05, config_.overhead.robot_ground_radius);
-    const int g_rad_cells =
-        static_cast<int>(std::ceil(g_radius * inv_resolution_));
-    const int rix =
-        static_cast<int>(std::floor(r_x * inv_resolution_)) - origin_gx_;
-    const int riy =
-        static_cast<int>(std::floor(r_y * inv_resolution_)) - origin_gy_;
-    double sum_g = 0.0;
-    int cnt_g = 0;
-    for (int dx = -g_rad_cells; dx <= g_rad_cells; ++dx) {
-      const int ix = rix + dx;
-      if (ix < 0 || ix >= nx_) {
-        continue;
-      }
-      for (int dy = -g_rad_cells; dy <= g_rad_cells; ++dy) {
-        const int iy = riy + dy;
-        if (iy < 0 || iy >= ny_) {
-          continue;
-        }
-        if (dx * dx + dy * dy > g_rad_cells * g_rad_cells) {
-          continue;
-        }
-        const size_t idx =
-            static_cast<size_t>(ix) * ny_sz + static_cast<size_t>(iy);
-        if (ground_valid_[idx]) {
-          sum_g += ground_z_smooth_[idx];
-          ++cnt_g;
-        }
-      }
-    }
-    if (cnt_g > 0) {
-      robot_ground_z = sum_g / static_cast<double>(cnt_g);
-      has_robot_ground = true;
-    }
-  }
-
-  // Stage 2.01: Column-level 2D passability projection (semantics module).
-  {
-    semantics::ColumnProjectionContext ctx;
-    ctx.nx = nx_;
-    ctx.ny = ny_;
-    ctx.nz = nz_;
-    ctx.resolution = resolution_;
-    ctx.r_z = r_z;
-    ctx.z_world_lut = &z_world_lut_;
-    ctx.ground_valid = &ground_valid_;
-    ctx.ground_z_smooth = &ground_z_smooth_;
-    semantics::classifyColumns(ctx, config_.column, cols_);
-  }
-
-  // Stage 2.1: 3D free-space overhead component pass.  This runs after P1
-  // and before slope/drop so a high structure with a known-free gap below
-  // is not re-classified from the (possibly multi-level) ground reference.
-  {
-    semantics::OverheadComponentContext ctx;
-    ctx.nx = nx_;
-    ctx.ny = ny_;
-    ctx.nz = nz_;
-    ctx.resolution = resolution_;
-    ctx.z_world_lut = &z_world_lut_;
-    ctx.has_robot_ground = has_robot_ground;
-    ctx.robot_ground_z = robot_ground_z;
-    semantics::OverheadComponentConfig cfg;
-    cfg.enabled = config_.overhead.free_space;
-    cfg.use_robot_ground = config_.overhead.robot_ground;
-    cfg.robot_ground_clearance_margin =
-        config_.overhead.robot_ground_clearance_margin;
-    cfg.robot_ground_min_component_cells =
-        config_.overhead.robot_ground_min_component_cells;
-    cfg.min_component_cells = config_.overhead.min_component_cells;
-    cfg.z_tolerance = config_.overhead.z_tolerance;
-    cfg.clearance_margin = config_.overhead.clearance_margin;
-    cfg.robot_height = config_.robot_height;
-    cfg.min_clearance = config_.min_clearance;
-    cfg.gap_fill = config_.column.gap_fill;
-    semantics::classifyOverheadComponents(ctx, cfg, cols_);
-  }
-
-  // Stage 2.15: Cross-view 3D overhead memory.  Preserve an overhead
-  // structure that was confirmed from earlier views when a new viewpoint
-  // (for example from a highland or a different yaw) makes P1 classify the
-  // same occupied structure as BODY because the local ground reference moved.
-  {
-    semantics::OverheadMemoryContext ctx;
-    ctx.nx = nx_;
-    ctx.ny = ny_;
-    ctx.nz = nz_;
-    ctx.origin_gx = origin_gx_;
-    ctx.origin_gy = origin_gy_;
-    ctx.origin_gz = origin_gz_;
-    ctx.resolution = resolution_;
-    ctx.stamp_sec = input.stamp_sec;
-    ctx.z_world_lut = &z_world_lut_;
-    semantics::OverheadMemoryConfig cfg;
-    cfg.enabled = config_.overhead.memory;
-    cfg.use_slope_guard = config_.overhead.robot_ground;
-    cfg.max_surface_slope =
-        std::tan(config_.max_slope_deg * M_PI / 180.0) * 1.15;
-    cfg.min_views = config_.overhead.memory_min_views;
-    cfg.min_component_cells = config_.overhead.memory_min_component_cells;
-    cfg.z_tolerance = config_.overhead.z_tolerance;
-    cfg.lifetime_sec = config_.overhead.memory_lifetime;
-    overhead_memory_.apply(ctx, cfg, cols_);
-  }
-  {
-    int candidates = 0, comp_cols = 0;
-    for (const auto &ci : cols_) {
-      if (!ci.valid)
-        continue;
-      if (ci.free_overhead_candidate)
-        ++candidates;
-      if (ci.free_overhead_component)
-        ++comp_cols;
-    }
-    output.overhead_candidates = candidates;
-    output.overhead_component_columns = comp_cols;
-  }
-
-  // Stage 2.2: Morphological denoising of BODY_OBSTACLE (drop isolated
-  // 0-neighbor specks when config_.min_body_obs_neighbors == 1).
-  for (size_t i = 0; i < total_cols; ++i) {
-    raw_body_obs_[i] = cols_[i].has_body_obs ? 1 : 0;
-  }
-  for (int ix = 0; ix < nx_; ++ix) {
-    const size_t row_off = static_cast<size_t>(ix) * ny_sz;
-    for (int iy = 0; iy < ny_; ++iy) {
-      const size_t idx = row_off + static_cast<size_t>(iy);
-      if (!raw_body_obs_[idx]) {
-        continue;
-      }
-      int nbr_obs = 0;
-      for (int dx = -1; dx <= 1; ++dx) {
-        const int nix = ix + dx;
-        if (nix < 0 || nix >= nx_) {
-          continue;
-        }
-        for (int dy = -1; dy <= 1; ++dy) {
-          if (dx == 0 && dy == 0) {
-            continue;
-          }
-          const int niy = iy + dy;
-          if (niy < 0 || niy >= ny_) {
-            continue;
-          }
-          if (raw_body_obs_[static_cast<size_t>(nix) * ny_sz +
-                            static_cast<size_t>(niy)]) {
-            nbr_obs++;
-          }
-        }
-      }
-      if (nbr_obs < config_.min_body_obs_neighbors) {
-        cols_[idx].has_body_obs = false;
-      }
-    }
-  }
-
-  semantics::SlopeDropConfig slope_cfg;
-  slope_cfg.max_slope_deg = config_.max_slope_deg;
-  slope_cfg.step_height_thresh = config_.step_height_thresh;
-  slope_cfg.max_drop_height = config_.max_drop_height;
-  slope_cfg.drop_slope_tan = config_.drop_slope_tan;
-  slope_cfg.drop_lookahead_dist = config_.drop_lookahead_dist;
-  slope_cfg.terrain_analysis_max_range = config_.terrain_analysis_max_range;
-  slope_cfg.min_clearance = config_.min_clearance;
-  slope_cfg.self_filter_radius = config_.self_filter_radius;
-
-  semantics::SlopeDropContext slope_ctx;
-  slope_ctx.nx = nx_;
-  slope_ctx.ny = ny_;
-  slope_ctx.resolution = resolution_;
-  slope_ctx.robot_x = r_x;
-  slope_ctx.robot_y = r_y;
-  slope_ctx.cols = &cols_;
-  slope_ctx.ground_valid = &ground_valid_;
-  slope_ctx.ground_z_smooth = &ground_z_smooth_;
-  slope_ctx.nbr_dist_lut = &nbr_dist_lut_;
-  slope_ctx.z_smooth = &z_smooth_;
-  slope_ctx.z_smooth_valid = &z_smooth_valid_;
-  slope_ctx.sem_grid = &sem_grid_;
-  slope_ctx.scratch = &raw_body_obs_;
-  semantics::classifySlopeDrop(slope_ctx, slope_cfg);
-
-  semantics::TemporalFilterContext temporal_ctx;
-  temporal_ctx.nx = nx_;
-  temporal_ctx.ny = ny_;
-  temporal_ctx.origin_gx = origin_gx_;
-  temporal_ctx.origin_gy = origin_gy_;
-  temporal_ctx.resolution = resolution_;
-  temporal_ctx.robot_x = r_x;
-  temporal_ctx.robot_y = r_y;
-  temporal_ctx.self_filter_radius = config_.self_filter_radius;
-  temporal_ctx.sem_grid = &sem_grid_;
-  temporal_ctx.cols = &cols_;
-  temporal_ctx.obs_confirm_cnt = &obs_confirm_cnt_;
-  temporal_ctx.obs_active = &obs_active_;
-  temporal_ctx.obs_sem = &obs_sem_;
-  temporal_ctx.obs_z = &obs_z_;
-  temporal_ctx.ov_confirm_cnt = &ov_confirm_cnt_;
-  temporal_ctx.ov_active = &ov_active_;
-  temporal_ctx.ov_z = &ov_z_;
-  temporal_ctx.active_obs_grid = &active_obs_grid_;
-  semantics::applyTemporalFilter(temporal_ctx);
-
-  semantics::TerrainProjectionContext projection_ctx;
-  projection_ctx.nx = nx_;
-  projection_ctx.ny = ny_;
-  projection_ctx.origin_gx = origin_gx_;
-  projection_ctx.origin_gy = origin_gy_;
-  projection_ctx.resolution = resolution_;
-  projection_ctx.robot_x = r_x;
-  projection_ctx.robot_y = r_y;
-  projection_ctx.robot_z = r_z;
-  projection_ctx.self_filter_radius = config_.self_filter_radius;
-  projection_ctx.pub_ground = pub_ground;
-  projection_ctx.pub_overhead = pub_overhead;
-  projection_ctx.pub_debug = pub_debug;
-  projection_ctx.cols = &cols_;
-  projection_ctx.active_obs_grid = &active_obs_grid_;
-  projection_ctx.obs_sem = &obs_sem_;
-  projection_ctx.obs_z = &obs_z_;
-  projection_ctx.ov_active = &ov_active_;
-  projection_ctx.ov_z = &ov_z_;
-  projection_ctx.terrain_grid = &terrain_grid_buf_;
-  projection_ctx.ground_pts = &ground_pts_buf_;
-  projection_ctx.obs_pts = &obs_pts_buf_;
-  projection_ctx.overhead_pts = &overhead_pts_buf_;
-  projection_ctx.debug_pts = &debug_pts_buf_;
-  semantics::projectTerrain(projection_ctx);
 
   output.terrain_grid.swap(terrain_grid_buf_);
   output.ground_points.swap(ground_pts_buf_);
   output.obstacle_points.swap(obs_pts_buf_);
   output.overhead_points.swap(overhead_pts_buf_);
   output.debug_points.swap(debug_pts_buf_);
-  terrain_grid_buf_.resize(static_cast<size_t>(nx_) * static_cast<size_t>(ny_),
-                           -1);
+  const size_t total_cols =
+      static_cast<size_t>(map_.nx_) * static_cast<size_t>(map_.ny_);
+  if (terrain_grid_buf_.size() != total_cols) {
+    terrain_grid_buf_.resize(total_cols, -1);
+  }
+
+  output.timings.pass1_hits_us = elapsedUs(t_start, t_hits);
+  output.timings.pass2_raycast_us = elapsedUs(t_hits, t_ray);
+  output.timings.decay_us = elapsedUs(t_ray, t_decay);
+  output.timings.layer_extract_us = elapsedUs(t_decay, t_layers);
+  output.timings.bfs_traversability_us = elapsedUs(t_layers, t_bfs);
+  output.timings.slope_drop_us = elapsedUs(t_bfs, t_slope);
+  output.timings.temporal_project_us = elapsedUs(t_slope, t_end);
+  output.timings.total_us = elapsedUs(t_start, t_end);
+  output.timings.ray_count = ray_endpoints_.size();
+  output.timings.occupied_columns = occ_cols;
+
   output.valid = true;
-  output.grid_origin_x = grid_origin_x;
-  output.grid_origin_y = grid_origin_y;
+  output.grid_origin_x =
+      static_cast<double>(map_.origin_gx_) * map_.resolution_;
+  output.grid_origin_y =
+      static_cast<double>(map_.origin_gy_) * map_.resolution_;
   output.grid_origin_z = r_z;
-  output.width = nx_;
-  output.height = ny_;
-  output.resolution = resolution_;
+  output.width = map_.nx_;
+  output.height = map_.ny_;
+  output.resolution = map_.resolution_;
   return true;
 }
 
