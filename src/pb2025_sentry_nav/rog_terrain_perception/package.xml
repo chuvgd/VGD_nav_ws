@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>rog_terrain_perception</name>
-  <version>3.1.0</version>
-  <description>V3 Bitboard Multi-Layer 3D Robocentric Terrain Perception for RoboMaster Sentry + Nav2 (HERO_2026_Sentry_NAV / FastLayer / MincoSmoother compatible).</description>
+  <version>1.0.0</version>
+  <description>Multi-Layer 3D Robocentric Terrain Perception for VGD Sentry + Nav2 </description>
   <maintainer email="ubuntu@example.com">VGD</maintainer>
   <license>BSD-3-Clause</license>
 
