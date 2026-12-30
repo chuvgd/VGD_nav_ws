@@ -26,6 +26,7 @@ struct TerrainPipelineInput {
   bool pub_ground{false};
   bool pub_overhead{false};
   bool pub_debug{false};
+  double grade_x{0}, grade_y{0};
 };
 
 struct TerrainPipelineOutput {

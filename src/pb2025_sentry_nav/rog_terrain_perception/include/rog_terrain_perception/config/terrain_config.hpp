@@ -54,6 +54,7 @@ struct TerrainConfig {
   double column_gap_fill{0.15};
   double step_height_thresh{0.11};
   double tunnel_gap_max_dist{2.00};
+  bool sparse_beam_evidence{false};
   double normal_gap_max_dist{0.50};
 
   // Slope & drop-off analysis
@@ -65,9 +66,10 @@ struct TerrainConfig {
   int min_body_obs_neighbors{1};
 
   // Continuous soft traversal cost (1..soft_slope_max_cost) emitted into
-  // OccupancyGrid for navigable slopes in [soft_slope_start_deg, max_slope_deg].
-  // Consumed by RogTerrainLayer (1..99 -> 1..252) + ThetaStarPlanner without
-  // marking obstacle_points (SLAM / FastLayer stay lethal-only).
+  // OccupancyGrid for navigable slopes in [soft_slope_start_deg,
+  // max_slope_deg]. Consumed by RogTerrainLayer (1..99 -> 1..252) +
+  // ThetaStarPlanner without marking obstacle_points (SLAM / FastLayer stay
+  // lethal-only).
   bool enable_soft_slope_cost{true};
   double soft_slope_start_deg{12.0};
   int soft_slope_max_cost{45};
@@ -81,7 +83,8 @@ struct TerrainConfig {
 
   // Nav2 OccupancyGrid output mode:
   // false -> lethal-only (-1 unknown / 100 lethal) for RogTerrainLayer overlay
-  // true  -> tri-state (0 free / -1 unknown / 100 lethal) for direct Nav2 costmap
+  // true  -> tri-state (0 free / -1 unknown / 100 lethal) for direct Nav2
+  // costmap
   bool emit_free_cells{false};
 };
 

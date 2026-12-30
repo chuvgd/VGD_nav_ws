@@ -75,5 +75,6 @@ robots:
       color: "red"
       x_pose: "3.4"
       y_pose: "9.5"
-      z_pose: "0.28"
+      z_pose: "0.0778"  # 75.8 mm wheels on a 4 mm floor seam.
+      pitch: "0.00966"  # atan(0.004 / 0.414), front axle on the lower face.
       yaw: "0.0"

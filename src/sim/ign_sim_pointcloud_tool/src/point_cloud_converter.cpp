@@ -38,6 +38,27 @@ PointCloudConverter::PointCloudConverter(const rclcpp::NodeOptions & options)
   pcd_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
     pcd_topic_, 10, std::bind(&PointCloudConverter::lidarHandle, this, std::placeholders::_1));
 
+  if (declare_parameter<bool>("mid360", false)) {
+    rate_ = declare_parameter<int>("point_rate", 200000);
+    hz_ = declare_parameter<int>("frame_rate", 10);
+    slices_ = declare_parameter<int>("slices_per_frame", 8);
+    reflectivity_ = declare_parameter<int>("scene_reflectivity_pct", 80);
+    angle_sigma_ = declare_parameter<double>("angle_sigma_deg", 0.05) * M_PI / 180.0;
+    rng_.seed(declare_parameter<int>("noise_seed", 360));
+    if (
+      (reflectivity_ != 10 && reflectivity_ != 80) ||
+      !(angle_sigma_ >= 0 && angle_sigma_ < 0.15 * M_PI / 180.0)) {
+      throw std::invalid_argument(
+        "MID360 expects 10 or 80 percent reflectivity and angle sigma in [0,0.15) degrees");
+    }
+    if (
+      hz_ < 1 || hz_ > 200 || slices_ < 1 || slices_ > 16 || rate_ < hz_ * slices_ ||
+      rate_ > 2000000) {
+      throw std::invalid_argument("Invalid MID360 sample rate");
+    }
+    mid_pub_ = create_publisher<Scan>("livox/mid360", rclcpp::SensorDataQoS());
+    return;
+  }
   pcd_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(
     "velodyne_points", rclcpp::SensorDataQoS());
 
@@ -46,6 +67,10 @@ PointCloudConverter::PointCloudConverter(const rclcpp::NodeOptions & options)
 
 void PointCloudConverter::lidarHandle(const sensor_msgs::msg::PointCloud2::SharedPtr pc_msg)
 {
+  if (mid_pub_) {
+    sampleMid360(*pc_msg);
+    return;
+  }
   pcl::PointCloud<pcl::PointXYZ>::Ptr original_pc(new pcl::PointCloud<pcl::PointXYZ>());
   pcl::PointCloud<PointXYZIRT>::Ptr converted_pc(new pcl::PointCloud<PointXYZIRT>());
 

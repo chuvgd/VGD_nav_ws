@@ -20,6 +20,7 @@ inline double elapsedUs(std::chrono::steady_clock::time_point t0,
 void TerrainPipeline::initialize(const TerrainConfig &config) {
   config_ = config;
   map_.initialize(config_);
+  multi_layer_scratch_.views.clear();
 
   const size_t total_cols =
       static_cast<size_t>(map_.nx_) * static_cast<size_t>(map_.ny_);
@@ -80,6 +81,7 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   // Reset cleanly on backward timestamp jumps (rosbag replay / restart).
   if (has_last_stamp_ && input.stamp_sec + 1e-3 < last_stamp_sec_) {
     map_.reset();
+    multi_layer_scratch_.views.clear();
     time_origin_sec_ = input.stamp_sec;
     time_origin_set_ = true;
     has_published_ = false;
@@ -240,6 +242,9 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const auto t_layers = Clock::now();
 
   // Stage 3: 3D robot-seeded 0-1 BFS traversability + obstacle/overhead split.
+  multi_layer_scratch_.stamp = input.stamp_sec;
+  multi_layer_scratch_.grade_x = input.grade_x;
+  multi_layer_scratch_.grade_y = input.grade_y;
   semantics::solveMultiLayerTraversability(map_, config_, r_x, r_y, r_z,
                                            multi_layer_scratch_, active_cols_);
   const auto t_bfs = Clock::now();

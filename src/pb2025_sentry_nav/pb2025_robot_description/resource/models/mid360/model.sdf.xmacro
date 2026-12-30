@@ -44,21 +44,16 @@
               <max_angle>6.2831852</max_angle>
             </horizontal>
             <vertical>
-              <samples>32</samples>
+              <samples>128</samples>
               <min_angle>-0.12217304764</min_angle>
               <max_angle>0.90757121104</max_angle>
             </vertical>
           </scan>
           <range>
             <min>0.1</min>
-            <max>40.0</max>
+            <max>70.0</max>
           </range>
         </ray>
-        <noise>
-          <type>gaussian</type>
-          <mean>0.0</mean>
-          <stddev>0.01</stddev>
-        </noise>
       </sensor>
     </link>
   </xmacro_define_block>

@@ -101,6 +101,8 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
   cfg.step_height_thresh =
       std::max(0.02, node.declare_parameter<double>("step_height_thresh",
                                                     cfg.step_height_thresh));
+  cfg.sparse_beam_evidence = node.declare_parameter<bool>(
+      "sparse_beam_evidence", cfg.sparse_beam_evidence);
   cfg.tunnel_gap_max_dist =
       std::max(0.2, node.declare_parameter<double>("tunnel_gap_max_dist",
                                                    cfg.tunnel_gap_max_dist));

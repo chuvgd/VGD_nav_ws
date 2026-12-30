@@ -15,8 +15,10 @@
 #ifndef IGN_SIM_POINTCLOUD_TOOL__POINT_CLOUD_CONVERTER_HPP_
 #define IGN_SIM_POINTCLOUD_TOOL__POINT_CLOUD_CONVERTER_HPP_
 
+#include <random>
 #include <string>
 
+#include "livox_ros_driver2/msg/custom_msg.hpp"
 #include "pcl/point_cloud.h"
 #include "pcl/point_types.h"
 #include "pcl_conversions/pcl_conversions.h"
@@ -53,6 +55,17 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pcd_sub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pcd_pub_;
 
+  using Scan = livox_ros_driver2::msg::CustomMsg;
+  rclcpp::Publisher<Scan>::SharedPtr mid_pub_;
+  void sampleMid360(const sensor_msgs::msg::PointCloud2 & cloud);
+  int rate_, hz_;
+  Scan packet_;
+  int slices_{}, reflectivity_{};
+  int packet_rays_{};
+  double angle_sigma_{};
+  std::mt19937 rng_;
+  std::normal_distribution<double> normal_;
+  uint64_t last_ns_{};
   int n_scan_;
   int horizon_scan_;
   float ang_bottom_;

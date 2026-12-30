@@ -12,6 +12,109 @@
 namespace rog_terrain_perception {
 namespace semantics {
 
+namespace {
+// Unit normals from opposite pairs. Do not differentiate across a hole,
+// projected floor, step or clearance boundary.
+struct Patch {
+  float x{}, y{}, z{};
+  int region{};
+  float height{};
+};
+
+std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
+                                 const TerrainConfig &cfg,
+                                 const std::vector<ActiveColumn> &cols,
+                                 SlopeDropScratch &scratch) {
+  const auto &z = scratch.z_smooth;
+  std::vector<Patch> patches(z.size());
+  const double limit = std::tan(cfg.max_slope_deg * M_PI / 180.);
+  const double edge = std::min(cfg.step_height_thresh, res * limit + dz * .5);
+  const auto valid = [&](int i) {
+    return scratch.z_smooth_valid[i] && cols[i].from_real_layer &&
+           !cols[i].has_overhead;
+  };
+  for (int x = 1; x + 1 < nx; ++x) {
+    for (int y = 1; y + 1 < ny; ++y) {
+      const int i = x * ny + y;
+      if (!valid(i))
+        continue;
+      bool supported = true;
+      for (int j : {i - ny, i + ny, i - 1, i + 1}) {
+        if (!valid(j) ||
+            std::abs(cols[i].surface_z - cols[j].surface_z) >= edge) {
+          supported = false;
+          break;
+        }
+      }
+      if (!supported)
+        continue;
+      const double gx = (z[i + ny] - z[i - ny]) / (2 * res);
+      const double gy = (z[i + 1] - z[i - 1]) / (2 * res);
+      const double inv = 1 / std::sqrt(1 + gx * gx + gy * gy);
+      patches[i] = {float(-gx * inv), float(-gy * inv), float(inv), 0,
+                    cols[i].surface_z};
+    }
+  }
+  // Four-connected components. Require both normal agreement and a
+  // small symmetric point-to-plane error, even for parallel terraces.
+  const double cos_tol = std::cos(8.0 * M_PI / 180.);
+  const double flat_cos = std::cos(.55 * cfg.max_slope_deg * M_PI / 180.);
+  std::vector<int> queue;
+  for (int seed = ny; seed < (nx - 1) * ny; ++seed) {
+    if (!patches[seed].z || patches[seed].region)
+      continue;
+    patches[seed].region = seed;
+    queue.clear();
+    queue.push_back(seed);
+    for (size_t k = 0; k < queue.size(); ++k) {
+      const int i = queue[k];
+      const auto &p = patches[i];
+      for (int d : {-ny, ny, -1, 1}) {
+        const int j = i + d;
+        auto &q = patches[j];
+        if (!q.z || q.region || p.x * q.x + p.y * q.y + p.z * q.z < cos_tol)
+          continue;
+        const double dx = d == ny ? res : d == -ny ? -res : 0.;
+        const double dy = d == 1 ? res : d == -1 ? -res : 0.;
+        const double h = cols[j].surface_z - cols[i].surface_z;
+        if (std::abs(dx * p.x + dy * p.y + h * p.z) > dz * .5 ||
+            std::abs(dx * q.x + dy * q.y + h * q.z) > dz * .5)
+          continue;
+        q.region = seed;
+        queue.push_back(j);
+      }
+    }
+    if (queue.size() < 6)
+      continue;
+    for (int i : queue) {
+      auto &p = patches[i];
+      if (p.z < flat_cos)
+        continue;
+      // Symmetric pairs preserve a constant gradient. The median rejects
+      // a single noisy direction. Leave rising edges and small regions raw.
+      double pairs[4];
+      int count = 0;
+      for (int d : {1, ny, ny - 1, ny + 1}) {
+        const auto &a = patches[i - d], &b = patches[i + d];
+        if (a.region != seed || b.region != seed || a.z < flat_cos ||
+            b.z < flat_cos)
+          continue;
+        pairs[count++] = .5 * (cols[i - d].surface_z + cols[i + d].surface_z);
+      }
+      if (count < 2)
+        continue;
+      std::sort(pairs, pairs + count);
+      const double h = .5 * (pairs[(count - 1) / 2] + pairs[count / 2]);
+      if (std::abs(h - cols[i].surface_z) > .5 * dz)
+        continue;
+      p.height = float(.75 * h + .25 * cols[i].surface_z);
+      scratch.z_smooth[i] = .5 * (z[i] + p.height);
+    }
+  }
+  return patches;
+}
+} // namespace
+
 void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                        double resolution, double r_x, double r_y,
                        int slope_radius,
@@ -59,6 +162,10 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
   const int min_fit_cnt =
       std::max(6, static_cast<int>(std::round(0.28 * slope_size * slope_size)));
   const double patch_width = 2.0 * static_cast<double>(sr) * resolution;
+  // The measured surface is rounded up to one of 16 height bins. Near
+  // the slope limit, allow one bin across a well-supported planar fit.
+  const double height_bin = z_quantum / 16.0;
+  const double fit_tolerance = height_bin / patch_width;
   // Separate vertical span thresholds:
   // - Lethal STEEP_SLOPE / DROP_OFF requires a genuine multi-voxel elevation
   //   span (~0.097m @ 5cm) so 1-voxel LiDAR floor quantization noise (0.05m)
@@ -135,12 +242,52 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
     smoothRows(0, nx);
   }
 
+  std::vector<Patch> patches;
+  if (cfg.sparse_beam_evidence)
+    patches = segmentGround(nx, ny, resolution, z_quantum, cfg, active_cols, scratch);
+
   // Pass 2: 8-direction cross-shadow drop-off + adaptive plane-fit slope +
   // continuous soft traversal cost (1..soft_slope_max_cost).
   static constexpr int kDirs[8][2] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
                                       {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
   std::atomic<bool> any_steep{false};
   std::atomic<bool> any_dropoff{false};
+
+  const auto consistentWithSlopeLimit = [&](int ix, int iy, double center_z,
+                                            double gx, double gy,
+                                            double slope_tan) {
+    // Test whether a plane at the configured limit could have
+    // produced these quantized hits. Extend along the dominant
+    // axis only while the same smooth surface continues.
+    const bool along_x = std::abs(gx) >= std::abs(gy);
+    const double rise =
+        (along_x ? gx : gy) * resolution * max_slope_tan / slope_tan;
+    double low = center_z, high = center_z;
+    for (int sign : {-1, 1}) {
+      for (int k = 1; k <= 2 * sr; ++k) {
+        const int delta = sign * k;
+        const int x = ix + (along_x ? delta : 0),
+                  y = iy + (along_x ? 0 : delta);
+        if (x < 0 || x >= nx || y < 0 || y >= ny)
+          break;
+        const size_t j = static_cast<size_t>(x) * ny_sz + y;
+        if (!scratch.z_smooth_valid[j])
+          break;
+        const double intercept = active_cols[j].surface_z - delta * rise;
+        if (k > sr && std::abs(intercept - center_z) >
+                          height_bin + k * resolution * fit_tolerance)
+          break;
+        low = std::min(low, intercept);
+        high = std::max(high, intercept);
+      }
+    }
+    return high - low <= height_bin + 1e-6;
+  };
+
+  struct RampPlane {
+    float gx{}, gy{}, z{};
+  };
+  std::vector<RampPlane> planes(cfg.sparse_beam_evidence ? total : 0);
 
   auto classifyRows = [&](int x_begin, int x_end) {
     bool local_steep = false;
@@ -267,7 +414,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
             int ledge_votes = 0;
             double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;
             double sum_xx = 0.0, sum_xy = 0.0, sum_yy = 0.0;
-            double sum_xz = 0.0, sum_yz = 0.0;
+            double sum_xz = 0.0, sum_yz = 0.0, sum_zz = 0.0;
             double z_patch_min = z_here;
             double z_patch_max = z_here;
             int fit_cnt = 0;
@@ -325,6 +472,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                   sum_yy += oy * oy;
                   sum_xz += ox * dz;
                   sum_yz += oy * dz;
+                  sum_zz += dz * dz;
                   if (nz_val < z_patch_min) {
                     z_patch_min = nz_val;
                   }
@@ -356,12 +504,47 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                 const double gx = (cyy * cxz - cxy * cyz) / det;
                 const double gy = (cxx * cyz - cxy * cxz) / det;
                 const double slope_tan = std::sqrt(gx * gx + gy * gy);
-                if (slope_tan > max_slope_tan &&
-                    z_patch_span >= min_patch_span_steep) {
-                  if (mz < -0.04 && slope_tan >= cfg.drop_slope_tan) {
+                const double residual_sq =
+                    sum_zz - sum_z * mz - gx * cxz - gy * cyz;
+                const bool planar =
+                    fit_cnt * 2 >= slope_size * slope_size &&
+                    residual_sq <= fit_cnt * height_bin * height_bin;
+                bool steep = slope_tan > max_slope_tan;
+                if (steep && planar &&
+                    slope_tan <= max_slope_tan + fit_tolerance) {
+                  steep = !consistentWithSlopeLimit(ix, iy, ac.surface_z, gx,
+                                                    gy, slope_tan);
+                }
+                // Shared 3x3 smoothing correlates adjacent samples. In a
+                // partially observed patch, test the lower slope bound using
+                // the weakest spatial direction of the centred normal matrix.
+                // This is an uncertainty margin, not a calibrated probability.
+                const bool drop_fit = mz < -0.04 && slope_tan >= cfg.drop_slope_tan;
+                if (cfg.sparse_beam_evidence && steep && !drop_fit &&
+                    fit_cnt * 2 < slope_size * slope_size) {
+                  const double lambda_max =
+                      0.5 * (cxx + cyy + std::hypot(cxx - cyy, 2 * cxy));
+                  const double variance =
+                      std::max(0.0, residual_sq - fit_cnt * height_bin * height_bin) /
+                      (fit_cnt - 3);
+                  const double margin =
+                      2 * std::sqrt(3 * variance * lambda_max / det);
+                  steep = slope_tan > max_slope_tan + margin;
+                }
+                if (steep && z_patch_span >= min_patch_span_steep) {
+                  if (drop_fit) {
                     is_dropoff = true;
                   } else {
                     is_steep_or_step = true;
+                    // Only a measured, well-supported ramp may vote. The
+                    // separate step and ledge paths never seed a plane.
+                    if (!planes.empty() && ac.from_real_layer &&
+                        fit_cnt * 2 >= slope_size * slope_size &&
+                        residual_sq <= fit_cnt * z_quantum * z_quantum / 4) {
+                      planes[c_idx] = {
+                          static_cast<float>(gx), static_cast<float>(gy),
+                          static_cast<float>(z_here + mz - gx * mx - gy * my)};
+                    }
                   }
                 } else if (emit_soft_cost && slope_tan > soft_start_tan) {
                   const double u = std::clamp(
@@ -485,9 +668,85 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
   if (any_steep.load(std::memory_order_relaxed)) {
     denoiseClass(SemanticType::STEEP_SLOPE, 2);
   }
+  if (!planes.empty() && any_steep.load(std::memory_order_relaxed)) {
+    // At ramp boundaries the centred fit includes the adjacent flat deck.
+    // Reuse overlapping planes only inside their original fit windows.
+    // No propagation from newly marked cells or across unmeasured space.
+    auto &votes = scratch.denoise_buf;
+    std::fill(votes.begin(), votes.end(), 0);
+    for (size_t i = 0; i < total; ++i) {
+      if (sem_grid[i] != SemanticType::STEEP_SLOPE)
+        continue;
+      const auto &p = planes[i];
+      if (p.gx == 0 && p.gy == 0)
+        continue;
+      const int x = i / ny_sz, y = i % ny_sz;
+      for (int dx = std::max(-x, -sr); dx <= std::min(sr, nx - 1 - x); ++dx)
+        for (int dy = std::max(-y, -sr); dy <= std::min(sr, ny - 1 - y); ++dy) {
+          const size_t j = static_cast<size_t>(x + dx) * ny_sz + y + dy;
+          if (sem_grid[j] != SemanticType::SURFACE || votes[j] >= 3 ||
+              !active_cols[j].from_real_layer || !scratch.z_smooth_valid[j])
+            continue;
+          const double rise = resolution * (dx * p.gx + dy * p.gy);
+          if (std::abs(rise) > nbr_dist_lut[(dx + sr) * slope_size + dy + sr] *
+                                   fit_slope_guard ||
+              std::abs(rise) < resolution * max_slope_tan * .5 ||
+              std::abs(active_cols[j].surface_z - p.z - rise) > z_quantum * .5)
+            continue;
+          // Verify the slope continues beyond the candidate, instead of
+          // extrapolating the ramp onto a horizontal landing.
+          const int direction = rise > 0 ? 1 : -1;
+          const double dominant = std::max(std::abs(p.gx), std::abs(p.gy));
+          const int sx = direction * std::lround(p.gx / dominant);
+          const int sy = direction * std::lround(p.gy / dominant);
+          const int ax = x + dx + sx, ay = y + dy + sy;
+          if (ax < 0 || ax >= nx || ay < 0 || ay >= ny)
+            continue;
+          const size_t ahead = static_cast<size_t>(ax) * ny_sz + ay;
+          if (!scratch.z_smooth_valid[ahead] ||
+              !active_cols[ahead].from_real_layer)
+            continue;
+          const double continuation =
+              direction * (scratch.z_smooth[ahead] - scratch.z_smooth[j]);
+          if (continuation < .5 * resolution * max_slope_tan ||
+              continuation >= cfg.step_height_thresh)
+            continue;
+          const int steps = std::max(std::abs(dx), std::abs(dy));
+          bool connected = true;
+          for (int k = 1; k < steps; ++k) {
+            const double t = static_cast<double>(k) / steps;
+            const size_t mid =
+                static_cast<size_t>(x + std::lround(dx * t)) * ny_sz +
+                (y + std::lround(dy * t));
+            if (!scratch.z_smooth_valid[mid] ||
+                !active_cols[mid].from_real_layer ||
+                std::abs(scratch.z_smooth[mid] - p.z - t * rise) > z_quantum) {
+              connected = false;
+              break;
+            }
+          }
+          if (!connected)
+            continue;
+          const double rx = (origin_gx + x + dx + .5) * resolution - r_x;
+          const double ry = (origin_gy + y + dy + .5) * resolution - r_y;
+          const double d2 = rx * rx + ry * ry;
+          if (d2 >= self_r_sq && d2 <= terrain_max_r_sq)
+            ++votes[j];
+        }
+    }
+    for (size_t i = 0; i < total; ++i)
+      if (votes[i] >= 3) {
+        sem_grid[i] = SemanticType::STEEP_SLOPE;
+        active_cols[i].slope_cost = 0;
+      }
+  }
   if (any_dropoff.load(std::memory_order_relaxed)) {
     denoiseClass(SemanticType::DROP_OFF, 2);
   }
+  // Raw heights remain authoritative for ledges, drops and collisions.
+  for (size_t i=0;i<patches.size();++i)
+    if (patches[i].region && sem_grid[i]==SemanticType::SURFACE)
+      active_cols[i].surface_z=patches[i].height;
 }
 
 } // namespace semantics

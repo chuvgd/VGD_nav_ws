@@ -119,6 +119,8 @@ def generate_launch_description():
                 robot["y_pose"],
                 "-z",
                 robot["z_pose"],
+                "-P",
+                str(robot.get("pitch", 0.0)),
                 "-Y",
                 robot["yaw"],
             ],

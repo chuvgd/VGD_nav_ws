@@ -38,12 +38,17 @@ inline int packCellXY(int ix, int iy) { return (ix << 15) | iy; }
 inline int unpackCellX(int p) { return p >> 15; }
 inline int unpackCellY(int p) { return p & 0x7FFF; }
 
-// Find the passable real layer in `cl` whose top surface is closest to `ref_z`
-// within +/- max_dz.  Rejects climbing upward onto a vertically thick solid
-// wall/curb column (`z_top - z_bot >= min_clear` when `z_top > ref_z + res_z`)
-// so BFS cannot "Spider-Man" climb up a vertical tunnel wall onto its roof.
+// A curb or side wall can form a staircase of successively higher returns.
+// Never seed or extend a ramp through a face thicker than a diagonal ramp
+// sample when it also rises faster than an axial neighbor.
+struct FaceLimits {
+  float rise;
+  float thickness;
+  float contact;
+};
+
 inline bool findClosestPassableLayer(const ColumnLayers &cl, float ref_z,
-                                     float max_dz, float min_clear, float res_z,
+                                     float max_dz, const FaceLimits &face,
                                      int &out_k) {
   int best_k = -1;
   float best_diff = std::numeric_limits<float>::infinity();
@@ -56,10 +61,9 @@ inline bool findClosestPassableLayer(const ColumnLayers &cl, float ref_z,
     if (diff > max_dz) {
       continue;
     }
-    // Reject upward climb onto a solid vertical wall face (>= min_clear thick).
-    if (L.z_top > ref_z + res_z + 1e-4f &&
-        (L.z_top - L.z_bot) >= min_clear - 1e-4f &&
-        L.z_bot <= ref_z + res_z + 1e-4f) {
+    if (L.z_top > ref_z + face.rise + 1e-4f &&
+        (L.z_top - L.z_bot) >= face.thickness - 1e-4f &&
+        L.z_bot <= ref_z + face.contact + 1e-4f) {
       continue;
     }
     if (diff + 1e-5f < best_diff) {
@@ -155,6 +159,8 @@ void extractColumnLayers(const core::VoxelBitboardMap &map,
 
         ColumnLayers &cl = col_layers[idx];
         const uint64_t occ_raw = map.col_occ_bits_[cidx];
+        cl.has_sparse_gap = false;
+        cl.supported_bases = 0;
         cl.free_bits = map.col_free_bits_[cidx];
         if (occ_raw == 0) {
           cl.count = 0;
@@ -165,13 +171,16 @@ void extractColumnLayers(const core::VoxelBitboardMap &map,
           continue;
         }
 
-        const uint64_t occ = closeVerticalMask(occ_raw, nz, gap_cells);
-        cl.occ_closed = occ;
+        const auto profile = measureVerticalProfile(
+            occ_raw, cfg.sparse_beam_evidence ? cl.free_bits : 0, nz, gap_cells,
+            kMaxColumnLayers);
+        cl.has_sparse_gap = profile.has_sparse_gap;
+        cl.occ_closed = profile.connected;
 
         const auto bounds = [&](int zi) {
           return map.hit_bounds_[cidx * nz + map.wz_lut_[zi]];
         };
-        uint64_t m = occ;
+        uint64_t m = profile.connected;
         uint8_t n = 0;
         while (m != 0 && n < kMaxColumnLayers) {
           const int lo = __builtin_ctzll(m);
@@ -179,6 +188,8 @@ void extractColumnLayers(const core::VoxelBitboardMap &map,
           const int run_len =
               (shifted == ~uint64_t{0}) ? (nz - lo) : __builtin_ctzll(~shifted);
           const int hi = std::min(nz - 1, lo + run_len - 1);
+          if ((profile.paired_hits >> lo) & 1u)
+            cl.supported_bases |= 1u << n;
           VerticalLayer &L = cl.layers[n++];
           L.lo_zi = static_cast<uint8_t>(lo);
           L.hi_zi = static_cast<uint8_t>(hi);
@@ -261,6 +272,13 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
       static_cast<float>(cfg.robot_height + cfg.clearance_margin);
   const float step_h = static_cast<float>(cfg.step_height_thresh);
   const float rz_f = static_cast<float>(r_z);
+  const float axial_rise = static_cast<float>(
+      map.resolution_ * std::tan(cfg.max_slope_deg * M_PI / 180.0));
+  // The lower and upper observed faces each round out by at most one bin.
+  const float two_bins = 2.0f * res_z / 16.0f;
+  const FaceLimits face{
+      std::min(res_z, axial_rise),
+      std::min(min_clear, std::sqrt(2.0f) * axial_rise + two_bins), res_z};
 
   // Fast zero-fill of compact 24-byte ActiveColumn array + BFS scratch.
   active_cols.assign(total, ActiveColumn{});
@@ -294,6 +312,33 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
   }
   const uint8_t *col_cnt = scratch.col_layer_count.data();
 
+  // A large step must land on a surface, not just the thin outline of a
+  // side wall. Two non-collinear neighboring hits support a 2D patch.
+  const auto hasLandingSupport = [&](int x, int y, float top, float from) {
+    if (top - from <= face.thickness)
+      return true;
+    int px = 0, py = 0;
+    for (int i = std::max(0, x - 1); i <= std::min(nx - 1, x + 1); ++i) {
+      for (int j = std::max(0, y - 1); j <= std::min(ny - 1, y + 1); ++j) {
+        if (i == x && j == y)
+          continue;
+        const auto &column = col_layers[static_cast<size_t>(i) * ny_sz + j];
+        for (int k = 0; k < column.count; ++k) {
+          const auto &a = column.layers[k];
+          if (a.passable_headroom && a.z_top - a.z_bot <= face.thickness &&
+              std::abs(a.z_top - top) <= axial_rise + two_bins) {
+            if (px * (j - y) != py * (i - x))
+              return true;
+            px = i - x;
+            py = j - y;
+            break;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
   // 1. Seed 3D multi-layer BFS from passable floor layers around the robot.
   const int rix = std::clamp(static_cast<int>(std::floor(r_x * inv_res_xy)) -
                                  map.origin_gx_,
@@ -322,8 +367,8 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
       const size_t u = row_off + static_cast<size_t>(iy);
       const auto &cl = col_layers[u];
       int k = -1;
-      if (cl.count > 0 &&
-          findClosestPassableLayer(cl, rz_f, step_h, min_clear, res_z, k)) {
+      if (cl.count > 0 && findClosestPassableLayer(cl, rz_f, step_h, face, k) &&
+          hasLandingSupport(ix, iy, cl.layers[k].z_top, rz_f)) {
         const auto &L = cl.layers[static_cast<size_t>(k)];
         scratch.visited_layer_mask[u] |= static_cast<uint8_t>(1u << k);
         scratch.gap_dist[u] = 0;
@@ -379,6 +424,140 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
     }
   };
 
+  const int req_free_cells =
+      std::max(1, static_cast<int>(std::ceil(robot_h / map.resolution_z_)));
+  // A ray below a suspended return contradicts a raised floor propagated
+  // across an occlusion. Test the raycast free bits rather than the gap-filled
+  // occupancy.
+  const auto hasFreeRayBelow = [&](const ColumnLayers &column) {
+    const int lo = column.layers[0].lo_zi;
+    const int start = std::max(0, lo - req_free_cells);
+    const auto mask = (uint64_t{1} << lo) - (uint64_t{1} << start);
+    return (column.free_bits & mask) != 0;
+  };
+  const auto suspendedBand = [&](int ix, int iy, float z) {
+    int votes = 0;
+    for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x) {
+      for (int y = std::max(0, iy - 2); y <= std::min(ny - 1, iy + 2); ++y) {
+        const auto &c = col_layers[x * ny_sz + y];
+        if (c.count != 1)
+          continue;
+        const auto &layer = c.layers[0];
+        if (std::abs(layer.z_bot - z) <= min_clear &&
+            layer.z_top - layer.z_bot <= cfg.column_gap_fill &&
+            hasFreeRayBelow(c) && ++votes >= 3)
+          return true;
+      }
+    }
+    return false;
+  };
+
+  // At an oblique edge two columns may miss the ray underneath. Require
+  // two consecutive matching columns with independent free-space evidence
+  // along the same line. Never infer a traversable surface from this test.
+  const auto beamEdge = [&](int ix, int iy, float z) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -1; dy <= 1; ++dy) {
+        if (!dx && !dy)
+          continue;
+        int supported = 0;
+        for (int k = 1; k <= 3; ++k) {
+          const int x = ix + k * dx, y = iy + k * dy;
+          if (x < 0 || x >= nx || y < 0 || y >= ny)
+            break;
+          const auto &c = col_layers[x * ny_sz + y];
+          if (c.count != 1)
+            break;
+          const auto &l = c.layers[0];
+          if (std::abs(l.z_bot - z) > min_clear ||
+              l.z_top - l.z_bot > cfg.column_gap_fill)
+            break;
+          supported = hasFreeRayBelow(c) ? supported + 1 : 0;
+          if (supported == 2)
+            return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // A non-repeating scan may leave a single unsampled cell before
+  // two underpassing rays. Require at least four matching columns
+  // and reject thick faces, multiple layers and height jumps.
+  const auto sparseBeam = [&](int ix, int iy, float z) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -1; dy <= 1; ++dy) {
+        if (!dx && !dy)
+          continue;
+        int votes = 0, samples = 1;
+        bool gap = false;
+        for (int k = 1; k <= 6; ++k) {
+          const int x = ix + k * dx, y = iy + k * dy;
+          if (x < 0 || x >= nx || y < 0 || y >= ny ||
+              k * (dx && dy ? 1.414214 : 1.0) * map.resolution_ > .300001)
+            break;
+          const auto &c = col_layers[x * ny_sz + y];
+          if (!c.count && !gap) {
+            gap = true;
+            continue;
+          }
+          if (c.count != 1)
+            break;
+          const auto &l = c.layers[0];
+          if (std::abs(l.z_bot - z) > min_clear ||
+              l.z_top - l.z_bot > min_clear + 0.5f * res_z)
+            break;
+          const bool free_below = hasFreeRayBelow(c);
+          if (gap && !free_below)
+            break;
+          votes += free_below;
+          if (++samples >= 4 && votes >= 2)
+            return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const auto isSuspendedBand = [&](int x, int y, const ColumnLayers &c) {
+    const auto &l = c.layers[0];
+    return c.count == 1 && l.z_bot - rz_f > min_clear + res_z &&
+           l.z_top - l.z_bot <= cfg.column_gap_fill &&
+           std::hypot((x + map.origin_gx_ + .5) * map.resolution_ - r_x,
+                      (y + map.origin_gy_ + .5) * map.resolution_ - r_y) >
+               cfg.tunnel_gap_max_dist &&
+           ((hasFreeRayBelow(c) && suspendedBand(x, y, l.z_bot)) ||
+            (cfg.sparse_beam_evidence && sparseBeam(x, y, l.z_bot)));
+  };
+  // A virtual bridge over missing returns can inherit the height of a
+  // wall. On elevated re-entry require measured support, even if the last
+  // virtual step itself is flat. Long gaps need a patch spanning both axes.
+  const auto supportsReentry = [&](int x, int y, float top, float from,
+                                   int gap) {
+    if (!cfg.sparse_beam_evidence || !gap || top <= rz_f + min_clear + res_z)
+      return hasLandingSupport(x, y, top, from);
+    if (!hasLandingSupport(x, y, top, rz_f))
+      return false;
+    if (gap * map.resolution_ < .25)
+      return true;
+    int xmin = x, xmax = x, ymin = y, ymax = y;
+    for (int i = std::max(0, x - 2); i <= std::min(nx - 1, x + 2); ++i) {
+      for (int j = std::max(0, y - 2); j <= std::min(ny - 1, y + 2); ++j) {
+        const auto &c = col_layers[i * ny_sz + j];
+        if (!c.count)
+          continue;
+        const auto &l = c.layers[0];
+        if (!l.passable_headroom || l.z_top - l.z_bot > face.thickness ||
+            std::abs(l.z_top - top) > step_h)
+          continue;
+        xmin = std::min(xmin, i);
+        xmax = std::max(xmax, i);
+        ymin = std::min(ymin, j);
+        ymax = std::max(ymax, j);
+      }
+    }
+    return xmax - xmin >= 2 && ymax - ymin >= 2;
+  };
   size_t real_head = 0;
   size_t gap_head = 0;
   while (real_head < scratch.real_queue.size() ||
@@ -399,6 +578,19 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
             : active_cols[cur_u].surface_z;
     const uint8_t cur_gap = cur_is_real ? uint8_t{0} : scratch.gap_dist[cur_u];
     const float dz_limit = step_h;
+    // A thin floor return straddling the robot's ground datum can have a
+    // high outlier on top. Do not carry that peak across unobserved cells
+    // under a beam. Keep measured surfaces and measured headroom unchanged.
+    float gap_floor = gz_cur;
+    if (cur_is_real &&
+        (cx - rix) * (cx - rix) + (cy - riy) * (cy - riy) <= seed_r * seed_r) {
+      const auto &layer = col_layers[cur_u].layers[cur_layer];
+      if (layer.z_bot <= rz_f && gz_cur >= rz_f &&
+          gz_cur - layer.z_bot <= res_z &&
+          std::abs(0.5f * (gz_cur + layer.z_bot) - rz_f) <= two_bins) {
+        gap_floor = rz_f;
+      }
+    }
     const bool cur_under_overhead = (active_cols[cur_u].has_overhead != 0);
 
     for (int dx = -1; dx <= 1; ++dx) {
@@ -439,7 +631,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
           scratch.gap_dist[nu] = static_cast<uint8_t>(cur_gap + 1);
           ActiveColumn &nac = active_cols[nu];
           nac.reached = 1;
-          nac.surface_z = gz_cur;
+          nac.surface_z = gap_floor;
           scratch.gap_queue.push_back(packState(nix, niy, kVirtualGapLayer));
           continue;
         }
@@ -448,8 +640,9 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
 
         // Try stepping onto a real passable vertical layer first.
         int nk = -1;
-        if (findClosestPassableLayer(cl_n, gz_cur, dz_limit, min_clear, res_z,
-                                     nk)) {
+        if (findClosestPassableLayer(cl_n, gz_cur, dz_limit, face, nk) &&
+            supportsReentry(nix, niy, cl_n.layers[nk].z_top, gz_cur, cur_gap) &&
+            !isSuspendedBand(nix, niy, cl_n)) {
           const uint8_t bit = static_cast<uint8_t>(1u << nk);
           if ((scratch.visited_layer_mask[nu] & bit) == 0) {
             scratch.visited_layer_mask[nu] |= bit;
@@ -589,14 +782,91 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
     }
   }
 
+  scratch.views.resize(total);
   // 4. Classify unreached occupied columns (TBB-parallel per row).
-  const int req_free_cells =
-      std::max(1, static_cast<int>(std::ceil(robot_h / map.resolution_z_)));
   std::atomic<bool> any_body_obs{false};
   if (cfg.min_body_obs_neighbors > 0) {
     scratch.raw_body_buf.resize(total);
   }
 
+  // Read only the immutable layer snapshot during the parallel pass.
+  // Reject any landing hypothesis with a visible step face or lower floor.
+  const auto plateau = [&](int ix, int iy, float top) {
+    const int radius = static_cast<int>(std::ceil(.35 * inv_res_xy));
+    int count = 0;
+    for (int x = std::max(0, ix - radius); x <= std::min(nx - 1, ix + radius);
+         ++x) {
+      for (int y = std::max(0, iy - radius); y <= std::min(ny - 1, iy + radius);
+           ++y) {
+        const auto &c = col_layers[x * ny_sz + y];
+        if (!c.count)
+          continue;
+        const auto &l = c.layers[0];
+        if (l.z_bot < top - step_h && l.z_top >= top - step_h - min_clear)
+          return false;
+        if (l.passable_headroom && std::abs(l.z_top - top) <= res_z * .5 &&
+            l.z_top - l.z_bot <= face.thickness)
+          ++count;
+      }
+    }
+    return count * map.resolution_ * map.resolution_ >= .10;
+  };
+  const auto measuredFloor = [&](int ix, int iy) {
+    for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x)
+      for (int y = std::max(0, iy - 2); y <= std::min(ny - 1, iy + 2); ++y)
+        if (active_cols[x * ny_sz + y].from_real_layer)
+          return true;
+    return false;
+  };
+  // An inferred floor can inherit the highest noisy return at a crest.
+  // Only defer a marginal intrusion when neighbouring rays independently
+  // support a suspended surface. Never project this uncertainty as free.
+  const auto uncertainClearance = [&](int ix, int iy, float ref, float bottom,
+                                      float predicted) {
+    if (std::abs(predicted - ref) > res_z ||
+        bottom < predicted + robot_h - res_z)
+      return false;
+    float floors[25];
+    int nf = 0;
+    for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x)
+      for (int y = std::max(0, iy - 2); y <= std::min(ny - 1, iy + 2); ++y) {
+        const auto &a = active_cols[x * ny_sz + y];
+        if (a.from_real_layer && std::abs(a.surface_z - ref) <= res_z)
+          floors[nf++] = a.surface_z;
+      }
+    float ground = predicted;
+    if (nf >= 3) {
+      std::nth_element(floors, floors + nf / 2, floors + nf);
+      ground = floors[nf / 2];
+    }
+    if (bottom < ground + robot_h - res_z)
+      return false;
+    int votes = 0, clear = 0, rays = 0;
+    int row[5]{}, col[5]{}, diag[9]{}, anti[9]{};
+    for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x)
+      for (int y = std::max(0, iy - 2); y <= std::min(ny - 1, iy + 2); ++y) {
+        const auto &c = col_layers[x * ny_sz + y];
+        if (c.count != 1)
+          continue;
+        const auto &l = c.layers[0];
+        if (std::abs(l.z_bot - bottom) > min_clear ||
+            l.z_top - l.z_bot > cfg.column_gap_fill)
+          continue;
+        // A continuous low edge or hanging rib can be narrower than
+        // the consensus window. Three low returns along any grid direction take
+        // priority.
+        if (l.z_bot < ground + robot_h) {
+          const int u = x - ix + 2, v = y - iy + 2;
+          if (++row[u] >= 3 || ++col[v] >= 3 || ++diag[u + v] >= 3 ||
+              ++anti[u - v + 4] >= 3)
+            return false;
+        }
+        ++votes;
+        clear += l.z_bot >= ground + robot_h;
+        rays += hasFreeRayBelow(c);
+      }
+    return votes >= 5 && rays >= 3 && 2 * clear > votes;
+  };
   auto classifyUnreachedRows = [&](int x_begin, int x_end) {
     bool local_body = false;
     const bool track_body = (cfg.min_body_obs_neighbors > 0);
@@ -626,8 +896,136 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
             scratch.ref_ground_valid[idx] ? scratch.ref_ground_z[idx] : rz_f;
         float body_z = 0.0f;
         if (findIntrusiveRun(cl, ref_gz, min_clear, robot_h, body_z)) {
-          ac.has_body_obs = 1;
+          const int gx = map.origin_gx_ + ix, gy = map.origin_gy_ + iy;
+          const double dx = (gx + .5) * map.resolution_ - r_x,
+                       dy = (gy + .5) * map.resolution_ - r_y;
+          const double range = std::hypot(dx, dy);
+          const auto &run = cl.layers[0];
+          // At a blind crest a thin, supported return may be the landing.
+          // Never promote it to free space or seed a path across the gap.
+          const double grade = std::hypot(scratch.grade_x, scratch.grade_y);
+          const double rise = run.z_top - rz_f;
+          // At a crest use the distance along the uphill direction for
+          // oblique views. Bound lateral reach and keep the face/area tests.
+          const double climb = dx * scratch.grade_x + dy * scratch.grade_y;
+          const bool near_crest =
+              range < 1.25 ||
+              (cfg.sparse_beam_evidence && range < 1.50 &&
+               climb < 1.25 * grade && climb >= 0.7 * range * grade);
+          const bool landing =
+              cl.count == 1 && near_crest && grade > .12 &&
+              grade <= std::tan(cfg.max_slope_deg * M_PI / 180.) &&
+              rise > step_h && rise < cfg.max_drop_height &&
+              run.z_top - run.z_bot <= face.thickness &&
+              climb >= rise - two_bins && std::abs(ref_gz - rz_f) < res_z &&
+              plateau(ix, iy, run.z_top);
+          // A detached, thin return near the analysis limit without any
+          // local ground reference needs parallax. Repeated frames do not vote.
+          // A high, thin top alone is also consistent with a solid step.
+          // Require an underpassing ray here or on two consecutive nearby
+          // samples.
+          const bool direct = hasFreeRayBelow(cl);
+          // A noisy beam can gain a voxel as extrema accumulate. Keep the
+          // tighter entry limit for new returns. Hold only while the same
+          // unconfirmed band still has neighbouring rays beneath it.
+          const size_t ring = map.colIndex(gx, gy);
+          auto &v = scratch.views[ring];
+          const bool same_band = v.stamp >= 0 && v.gx == gx && v.gy == gy &&
+                                 scratch.stamp >= v.stamp &&
+                                 scratch.stamp - v.stamp <= 1.0 &&
+                                 std::abs(v.z - run.z_bot) <= res_z;
+          const float jitter = same_band && !v.confirmed ? res_z : 0.5f * res_z;
+          const float edge_thickness =
+              std::min(min_clear, face.thickness + jitter);
+          bool unresolved = false;
+          if (cl.count == 1 && range > cfg.tunnel_gap_max_dist &&
+              run.z_bot - rz_f > min_clear + res_z &&
+              run.z_top - run.z_bot <= cfg.column_gap_fill &&
+              !measuredFloor(ix, iy) &&
+              (direct ||
+               (run.z_bot - rz_f > 2 * min_clear &&
+                ((run.z_top - run.z_bot <= edge_thickness &&
+                  ref_gz >= rz_f - res_z && beamEdge(ix, iy, run.z_bot)) ||
+                 (cfg.sparse_beam_evidence &&
+                  run.z_top - run.z_bot <= min_clear &&
+                  sparseBeam(ix, iy, run.z_bot)))))) {
+            const auto &cell =
+                map.voxels_[ring * map.nz_ + map.wz_lut_[run.lo_zi]];
+            const bool fresh = cell.last_frame == (0x80u | map.frame_tag_);
+            if (!same_band)
+              v = {gx,         gy,        float(r_x),
+                   float(r_y), run.z_bot, fresh ? scratch.stamp : -1.0,
+                   false};
+            if (fresh && std::hypot(v.x - r_x, v.y - r_y) >= .15)
+              v.confirmed = true;
+            // Refresh evidence age without moving the parallax origin.
+            if (fresh)
+              v.stamp = scratch.stamp;
+            // Parallax confirms the return itself, not a solid wall down to
+            // an inferred floor. Preserve unknown until local support appears.
+            const bool pending =
+                !v.confirmed &&
+                (!direct || range > 0.8 * cfg.terrain_analysis_max_range) &&
+                run.z_bot - rz_f > 2 * min_clear &&
+                run.z_top - run.z_bot <= min_clear;
+            unresolved = pending || (direct && ref_gz >= rz_f - res_z &&
+                                     suspendedBand(ix, iy, run.z_bot));
+          }
+          if (cfg.sparse_beam_evidence && cl.count == 1 &&
+              range <= cfg.tunnel_gap_max_dist &&
+              run.z_top - run.z_bot <= cfg.column_gap_fill &&
+              run.z_bot > ref_gz + min_clear + res_z &&
+              uncertainClearance(ix, iy, ref_gz, run.z_bot, rz_f + climb))
+            unresolved = true;
+          if (landing || unresolved) {
+            if (track_body)
+              scratch.raw_body_buf[idx] = 0;
+            continue;
+          }
+          ac.has_body_obs = ActiveColumn::SupportedBody;
           ac.body_z = body_z;
+          // Without a measured floor, the lower face determines intrusion.
+          // An old minimum or a new hit above the collision envelope
+          // cannot independently confirm a distant obstacle.
+          if (cfg.sparse_beam_evidence && cl.count == 1 &&
+              range > cfg.tunnel_gap_max_dist &&
+              run.z_bot > rz_f + min_clear + res_z &&
+              run.z_top - run.z_bot <= cfg.column_gap_fill &&
+              !measuredFloor(ix, iy)) {
+            const auto &base =
+                map.voxels_[ring * map.nz_ + map.wz_lut_[run.lo_zi]];
+            if (base.last_frame != (0x80u | map.frame_tag_)) {
+              ac.has_body_obs = ActiveColumn::CachedBody;
+              // A second return inside the collision envelope supports a
+              // solid face even if it landed above the lowest measured bin.
+              for (int zi = run.lo_zi + 1; zi <= run.hi_zi; ++zi) {
+                if (map.z_world_lut_[zi] + .5 * res_z > ref_gz + robot_h)
+                  break;
+                const auto &hit = map.voxels_[ring * map.nz_ + map.wz_lut_[zi]];
+                if (hit.last_frame == (0x80u | map.frame_tag_)) {
+                  ac.has_body_obs = ActiveColumn::SupportedBody;
+                  break;
+                }
+              }
+            }
+          }
+          // A detached, single-bin intrusion can survive in the map after
+          // one scan. Do not count its cache age as independent evidence.
+          // Dense faces and low steps keep normal temporal confirmation.
+          if (cl.has_sparse_gap && cl.count > 1) {
+            for (int k = 1; k < cl.count; ++k) {
+              const auto &layer = cl.layers[k];
+              if (body_z < layer.z_bot || body_z > layer.z_top ||
+                  (cl.supported_bases & (1u << k)) ||
+                  !hasFreeGapBelow(cl.free_bits, cl.occ_closed, layer.lo_zi, 3))
+                continue;
+              const auto &cell =
+                  map.voxels_[ring * map.nz_ + map.wz_lut_[layer.lo_zi]];
+              if (cell.last_frame != (0x80u | map.frame_tag_))
+                ac.has_body_obs = ActiveColumn::CachedBody;
+              break;
+            }
+          }
           local_body = true;
           if (track_body) {
             scratch.raw_body_buf[idx] = 1;

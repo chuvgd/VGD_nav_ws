@@ -60,7 +60,10 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
           map.obs_confirm_cnt_[r_cidx] = 0;
           map.obs_active_[r_cidx] = 0;
         } else if (raw_lethal) {
-          if (map.obs_confirm_cnt_[r_cidx] < 2) {
+          const bool stale =
+              sem == SemanticType::BODY_OBSTACLE &&
+              active_cols[c_idx].has_body_obs == ActiveColumn::CachedBody;
+          if (!stale && map.obs_confirm_cnt_[r_cidx] < 2) {
             map.obs_confirm_cnt_[r_cidx]++;
           }
           if (map.obs_confirm_cnt_[r_cidx] >= 2) {

@@ -212,6 +212,11 @@ void RogTerrainPerceptionNode::cloudCallback(
     r_x = tf_rob.transform.translation.x;
     r_y = tf_rob.transform.translation.y;
     r_z = tf_rob.transform.translation.z;
+    // World-frame tangent plane of the chassis at the cloud timestamp.
+    const auto &q = tf_rob.transform.rotation;
+    const double nz = 1 - 2 * (q.x * q.x + q.y * q.y);
+    pipeline_input_.grade_x = nz > 0.9 ? -2 * (q.x * q.z + q.w * q.y) / nz : 0;
+    pipeline_input_.grade_y = nz > 0.9 ? -2 * (q.y * q.z - q.w * q.x) / nz : 0;
   } catch (const tf2::TransformException &ex) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                          "Dropping cloud: failed TF %s -> %s: %s",

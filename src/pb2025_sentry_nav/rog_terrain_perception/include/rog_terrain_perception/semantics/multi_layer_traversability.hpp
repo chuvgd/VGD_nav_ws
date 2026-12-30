@@ -12,6 +12,14 @@ namespace rog_terrain_perception {
 namespace semantics {
 
 struct MultiLayerScratch {
+  struct View {
+    int gx{}, gy{};
+    float x{}, y{}, z{};
+    double stamp{-1};
+    bool confirmed{};
+  };
+  std::vector<View> views;
+  double stamp{}, grade_x{}, grade_y{};
   std::vector<ColumnLayers> col_layers;
   // Compact 1-byte layer count mirror (57 KB @ 5cm, 100% L2-resident) so BFS
   // skips empty columns without touching 128-byte ColumnLayers structs.
