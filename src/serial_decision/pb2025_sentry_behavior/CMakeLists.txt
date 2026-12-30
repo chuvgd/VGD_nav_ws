@@ -112,7 +112,9 @@ endforeach()
 #############
 
 if(BUILD_TESTING)
-  # find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(vision_string_test test/vision_string_test.cpp)
+  target_include_directories(vision_string_test PRIVATE include)
   # ament_add_gtest(tunnel_approach_test tests/tunnel_approach_test.cpp)
   # target_include_directories(tunnel_approach_test PRIVATE include)
   # target_compile_definitions(tunnel_approach_test PRIVATE TUNNEL_TEST_MAP="${CMAKE_CURRENT_SOURCE_DIR}/semanticregions/VGD.yaml")

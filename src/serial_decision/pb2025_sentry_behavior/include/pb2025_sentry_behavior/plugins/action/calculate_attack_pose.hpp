@@ -21,11 +21,12 @@
 
 #include "behaviortree_cpp/action_node.h"
 #include "behaviortree_ros2/bt_topic_pub_node.hpp"
-#include "pb2025_sentry_behavior/tools/semantic_regions.hpp"
 #include "geometry_msgs/msg/point.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
+#include "pb2025_sentry_behavior/tools/semantic_regions.hpp"
+#include "pb2025_sentry_behavior/tools/vision_string.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "visualization_msgs/msg/marker_array.hpp"
@@ -42,12 +43,12 @@ class CalculateAttackPoseAction : public BT::RosTopicPubNode<visualization_msgs:
 public:
   CalculateAttackPoseAction(
     const std::string & instance_name, const BT::NodeConfig & conf,
-    const BT::RosNodeParams & params);//构造函数
+    const BT::RosNodeParams & params);  //构造函数
 
   //核心函数，计算攻击点并发布可视化Marker
-  bool setMessage(visualization_msgs::msg::MarkerArray & msg) override;//虚函数重写，设置消息
+  bool setMessage(visualization_msgs::msg::MarkerArray & msg) override;  //虚函数重写，设置消息
 
-  static BT::PortsList providedPorts();//静态成员函数，提供端口列表
+  static BT::PortsList providedPorts();  //静态成员函数，提供端口列表
 
 private:
   struct Parameters
@@ -62,9 +63,7 @@ private:
     double marker_scale_base;
     double semantic_candidate_clearance;
     bool visualize;
-  };//参数结构体
-
-  bool parseVisionString(const std::string & data, double & x, double & y, bool & detected);//解析视觉数据字符串
+  };  //参数结构体
 
   std::vector<Point> generateCandidatePoints(const Point & enemy_position);
 

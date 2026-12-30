@@ -15,6 +15,9 @@ struct SlopeDropScratch {
   std::vector<double> z_smooth;
   std::vector<uint8_t> z_smooth_valid;
   std::vector<uint8_t> denoise_buf;
+  // Previous estimated ground in world-grid coordinates, not window indices.
+  std::vector<float> previous_ground;
+  int previous_x{}, previous_y{};
 };
 
 // Stage 4: Active-layer Gaussian edge-preserving smoothing + 8-direction

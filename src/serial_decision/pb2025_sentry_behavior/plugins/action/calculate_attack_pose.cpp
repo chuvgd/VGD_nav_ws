@@ -14,8 +14,6 @@
 
 #include "pb2025_sentry_behavior/plugins/action/calculate_attack_pose.hpp"
 
-#include <sstream>
-
 #include "nav2_util/node_utils.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "pb2025_sentry_behavior/tools/custom_types.hpp"
@@ -26,30 +24,6 @@
 using nav2_util::declare_parameter_if_not_declared;
 namespace pb2025_sentry_behavior
 {
-/// 视觉串格式: "x,y,flag,id"
-/// x,y: 云台系下目标位置(m)；flag: 1=锁定目标；id: 目标编号
-bool CalculateAttackPoseAction::parseVisionString(
-  const std::string & data, double & x, double & y, bool & detected)
-{
-  std::vector<std::string> parts;
-  std::stringstream ss(data);
-  std::string item;
-  while (std::getline(ss, item, ',')) {
-    parts.push_back(item);
-  }
-  if (parts.size() < 3) {
-    return false;
-  }
-  try {
-    x = std::stod(parts[0]);
-    y = std::stod(parts[1]);
-    detected = std::stod(parts[2]) == 1.0;
-  } catch (const std::exception &) {
-    return false;
-  }
-  return true;
-}
-
 CalculateAttackPoseAction::CalculateAttackPoseAction(
   const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
 : RosTopicPubNode(name, config, params)
@@ -152,9 +126,7 @@ bool CalculateAttackPoseAction::setMessage(visualization_msgs::msg::MarkerArray 
   double enemy_x = 0.0;
   double enemy_y = 0.0;
   bool detected = false;
-  if (
-    !parseVisionString(tracker_target->data, enemy_x, enemy_y, detected) ||
-    !std::isfinite(enemy_x) || !std::isfinite(enemy_y)) {
+  if (!parseVisionString(tracker_target->data, enemy_x, enemy_y, detected)) {
     RCLCPP_WARN(node_->get_logger(), "Invalid vision data: '%s'", tracker_target->data.c_str());
     return false;
   }

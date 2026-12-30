@@ -1,5 +1,6 @@
 #include "rog_terrain_perception/pipeline/terrain_pipeline.hpp"
 
+#include "rog_terrain_perception/semantics/column_features.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,12 +16,71 @@ inline double elapsedUs(std::chrono::steady_clock::time_point t0,
                         std::chrono::steady_clock::time_point t1) {
   return std::chrono::duration<double, std::micro>(t1 - t0).count();
 }
+// A small component must not earn a second confirmation
+// from the same cached returns. Use the immutable post-denoise labels and
+// keep confirmed obstacles, steps and drops on their normal decay path.
+void checkSparseSupport(const core::VoxelBitboardMap &map,
+                        const std::vector<SemanticType> &labels,
+                        std::vector<ActiveColumn> &cols) {
+  const int ny = map.ny_;
+  for (size_t i = 0; i < labels.size(); ++i) {
+    if (labels[i] != SemanticType::BODY_OBSTACLE ||
+        cols[i].has_body_obs != ActiveColumn::SupportedBody)
+      continue;
+    const int x = i / ny, y = i % ny;
+    const auto ring = map.colIndex(map.origin_gx_ + x, map.origin_gy_ + y);
+    if (map.obs_active_[ring])
+      continue;
+    // A fresh floor hit is not a vote for a stale obstacle higher up.
+    // Inspect the actual collision band before accepting column support.
+    const int zi =
+        static_cast<int>(std::floor(cols[i].body_z / map.resolution_z_)) -
+        map.origin_gz_;
+    const auto freshBody = [&](size_t col) {
+      for (int z = std::max(0, zi - 1); z <= std::min(map.nz_ - 1, zi + 1); ++z)
+        if ((map.col_occ_bits_[col] & (uint64_t{1} << z)) &&
+            map.voxels_[col * map.nz_ + map.wz_lut_[z]].last_frame ==
+                (0x80u | map.frame_tag_))
+          return true;
+      return false;
+    };
+    if (freshBody(ring))
+      continue;
+    const bool measured = zi >= 0 && zi < map.nz_ &&
+                          (map.col_occ_bits_[ring] & (uint64_t{1} << zi));
+    // A ray through the collision band contradicts this particular
+    // column, even when neighbouring columns are occupied.
+    if (measured && map.voxels_[ring * map.nz_ + map.wz_lut_[zi]].last_frame ==
+                        map.frame_tag_) {
+      cols[i].has_body_obs = ActiveColumn::CachedBody;
+      continue;
+    }
+    // Closing may place the collision reference in a gap. Retain
+    // column support here so narrow overhead protrusions are preserved.
+    if (!measured && semantics::hasFreshHit(map, ring))
+      continue;
+    int neighbours = 0;
+    bool fresh = false;
+    for (int u = std::max(0, x - 1); u <= std::min(map.nx_ - 1, x + 1); ++u)
+      for (int v = std::max(0, y - 1); v <= std::min(ny - 1, y + 1); ++v) {
+        if ((u == x && v == y) ||
+            labels[u * ny + v] != SemanticType::BODY_OBSTACLE)
+          continue;
+        ++neighbours;
+        fresh |=
+            freshBody(map.colIndex(map.origin_gx_ + u, map.origin_gy_ + v));
+      }
+    if (neighbours <= 1 && !fresh)
+      cols[i].has_body_obs = ActiveColumn::CachedBody;
+  }
+}
 } // namespace
 
 void TerrainPipeline::initialize(const TerrainConfig &config) {
   config_ = config;
   map_.initialize(config_);
   multi_layer_scratch_.views.clear();
+  slope_scratch_.previous_ground.clear();
 
   const size_t total_cols =
       static_cast<size_t>(map_.nx_) * static_cast<size_t>(map_.ny_);
@@ -69,6 +129,7 @@ void TerrainPipeline::initialize(const TerrainConfig &config) {
 void TerrainPipeline::updateRuntimeConfig(const TerrainConfig &config) {
   config_ = config;
   map_.updateConfig(config_);
+  slope_scratch_.previous_ground.clear();
 }
 
 bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
@@ -77,6 +138,10 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const auto t_start = Clock::now();
   output.valid = false;
   output.timings = PipelineTimings{};
+
+  if (has_last_stamp_ && (input.stamp_sec <= last_stamp_sec_ ||
+                          input.stamp_sec - last_stamp_sec_ > .35))
+    slope_scratch_.previous_ground.clear();
 
   // Reset cleanly on backward timestamp jumps (rosbag replay / restart).
   if (has_last_stamp_ && input.stamp_sec + 1e-3 < last_stamp_sec_) {
@@ -256,6 +321,9 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
                                config_, slope_scratch_, sem_grid_);
   const auto t_slope = Clock::now();
 
+  if (config_.sparse_beam_evidence)
+    checkSparseSupport(map_, sem_grid_, active_cols_);
+
   // Stage 5: 2-frame Schmitt-trigger temporal hysteresis.
   semantics::applyTemporalFilter(
       map_, r_x, r_y, config_.self_filter_radius, config_.enable_parallel,
@@ -276,6 +344,9 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   proj_opts.pub_ground = input.pub_ground;
   proj_opts.pub_overhead = input.pub_overhead;
   proj_opts.pub_debug = input.pub_debug;
+  output.semantic_points.clear();
+  if (input.pub_semantic)
+    proj_opts.semantic_points = &output.semantic_points;
   semantics::projectTerrain(map_, proj_opts, active_cols_, active_obs_grid_,
                             terrain_grid_buf_, ground_pts_buf_, obs_pts_buf_,
                             overhead_pts_buf_, debug_pts_buf_);

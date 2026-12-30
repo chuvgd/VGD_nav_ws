@@ -36,8 +36,17 @@ void fillXYZCloud(const std::vector<Eigen::Vector3d> &pts_odom,
   }
 }
 
+constexpr bool kBigEndian = __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__;
+
 bool readFieldAsDouble(const uint8_t *base, uint32_t offset, uint8_t datatype,
-                       double &val) {
+                       bool swap, double &val) {
+  uint8_t bytes[8];
+  if (swap) {
+    const int n = datatype == sensor_msgs::msg::PointField::FLOAT32 ? 4 : 8;
+    std::reverse_copy(base + offset, base + offset + n, bytes);
+    base = bytes;
+    offset = 0;
+  }
   if (datatype == sensor_msgs::msg::PointField::FLOAT32) {
     float f = 0.0f;
     std::memcpy(&f, base + offset, sizeof(float));
@@ -66,7 +75,8 @@ bool extractXYZFields(const sensor_msgs::msg::PointCloud2 &msg, uint32_t &off_x,
   };
   for (const auto &f : msg.fields) {
     const uint32_t sz = fieldBytes(f.datatype);
-    if (sz == 0 || f.offset + sz > msg.point_step) {
+    if (sz == 0 || f.count != 1 || sz > msg.point_step ||
+        f.offset > msg.point_step - sz) {
       continue;
     }
     if (f.name == "x") {
@@ -107,6 +117,12 @@ RogTerrainPerceptionNode::RogTerrainPerceptionNode(
       config_.overhead_topic, rclcpp::SensorDataQoS());
   layer_type_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
       config_.layer_type_topic, rclcpp::QoS(5).reliable());
+
+  const auto semantic_topic =
+      declare_parameter<std::string>("semantic_topic", "");
+  if (!semantic_topic.empty())
+    semantic_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+        semantic_topic, rclcpp::SensorDataQoS());
 
   param_cb_handle_ = add_on_set_parameters_callback(std::bind(
       &RogTerrainPerceptionNode::onParametersSet, this, std::placeholders::_1));
@@ -245,9 +261,16 @@ void RogTerrainPerceptionNode::cloudCallback(
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
-  const size_t total_points = std::min(
-      static_cast<size_t>(msg->width) * static_cast<size_t>(msg->height),
-      msg->data.size() / static_cast<size_t>(msg->point_step));
+  // Organised clouds may carry padding after each row.
+  if (!msg->width || !msg->height ||
+      msg->width > msg->row_step / msg->point_step ||
+      size_t(msg->row_step) * msg->height > msg->data.size()) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                         "Dropping cloud: inconsistent PointCloud2 dimensions");
+    return;
+  }
+  const bool swap = msg->is_bigendian != kBigEndian;
+  const size_t total_points = size_t(msg->width) * msg->height;
   auto &points = pipeline_input_.points_odom;
   points.clear();
   if (points.capacity() < total_points) {
@@ -258,22 +281,25 @@ void RogTerrainPerceptionNode::cloudCallback(
   const size_t step = static_cast<size_t>(msg->point_step);
   const Eigen::Matrix3d rot = cloud_to_odom.linear();
   const Eigen::Vector3d trans = cloud_to_odom.translation();
-  for (size_t i = 0; i < total_points; ++i) {
-    const uint8_t *pbase = raw + i * step;
-    double fx = 0.0, fy = 0.0, fz = 0.0;
-    if (!readFieldAsDouble(pbase, off_x, type_x, fx) ||
-        !readFieldAsDouble(pbase, off_y, type_y, fy) ||
-        !readFieldAsDouble(pbase, off_z, type_z, fz)) {
-      continue;
+  for (size_t row = 0; row < msg->height; ++row) {
+    const uint8_t *line = raw + row * msg->row_step;
+    for (size_t i = 0; i < msg->width; ++i) {
+      const uint8_t *pbase = line + i * step;
+      double fx = 0.0, fy = 0.0, fz = 0.0;
+      if (!readFieldAsDouble(pbase, off_x, type_x, swap, fx) ||
+          !readFieldAsDouble(pbase, off_y, type_y, swap, fy) ||
+          !readFieldAsDouble(pbase, off_z, type_z, swap, fz)) {
+        continue;
+      }
+      if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) {
+        continue;
+      }
+      Eigen::Vector3d p(fx, fy, fz);
+      if (need_transform) {
+        p = rot * p + trans;
+      }
+      points.push_back(p);
     }
-    if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) {
-      continue;
-    }
-    Eigen::Vector3d p(fx, fy, fz);
-    if (need_transform) {
-      p = rot * p + trans;
-    }
-    points.push_back(p);
   }
 
   const bool pub_debug = (layer_type_pub_->get_subscription_count() > 0);
@@ -289,6 +315,8 @@ void RogTerrainPerceptionNode::cloudCallback(
   pipeline_input_.rz = r_z;
   pipeline_input_.stamp_sec = stamp_sec;
   pipeline_input_.pub_debug = pub_debug;
+  pipeline_input_.pub_semantic =
+      semantic_pub_ && semantic_pub_->get_subscription_count() > 0;
   pipeline_input_.pub_ground = pub_ground;
   pipeline_input_.pub_overhead = pub_overhead;
 
@@ -334,6 +362,27 @@ void RogTerrainPerceptionNode::publishOutput(
   obstacle_pub_->publish(std::move(o_msg));
 
   // 3. Publish optional debug/ground/overhead clouds only when subscribed.
+  if (semantic_pub_ && pipeline_input_.pub_semantic) {
+    using Field = sensor_msgs::msg::PointField;
+    auto msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    msg->header.frame_id = config_.odom_frame;
+    msg->header.stamp = stamp;
+    msg->height = 1;
+    msg->is_bigendian = kBigEndian;
+    msg->is_dense = false;
+    sensor_msgs::PointCloud2Modifier mod(*msg);
+    mod.setPointCloud2Fields(
+        11, "x", 1, Field::FLOAT32, "y", 1, Field::FLOAT32, "z", 1,
+        Field::FLOAT32, "ground_z", 1, Field::FLOAT32, "z_min", 1,
+        Field::FLOAT32, "z_max", 1, Field::FLOAT32, "occupancy", 1,
+        Field::FLOAT32, "label", 1, Field::UINT8, "cost", 1, Field::INT8,
+        "occupied_bins", 1, Field::UINT8, "flags", 1, Field::UINT8);
+    mod.resize(out.semantic_points.size());
+    if (!out.semantic_points.empty())
+      std::memcpy(msg->data.data(), out.semantic_points.data(),
+                  out.semantic_points.size() * sizeof(SemanticPoint));
+    semantic_pub_->publish(std::move(msg));
+  }
   if (pub_debug) {
     auto dbg_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
     dbg_msg->header.frame_id = config_.odom_frame;

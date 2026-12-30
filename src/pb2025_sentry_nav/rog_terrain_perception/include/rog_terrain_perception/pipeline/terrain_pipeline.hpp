@@ -27,6 +27,7 @@ struct TerrainPipelineInput {
   bool pub_overhead{false};
   bool pub_debug{false};
   double grade_x{0}, grade_y{0};
+  bool pub_semantic{false};
 };
 
 struct TerrainPipelineOutput {
@@ -36,6 +37,7 @@ struct TerrainPipelineOutput {
   std::vector<Eigen::Vector3d> obstacle_points;
   std::vector<Eigen::Vector3d> overhead_points;
   std::vector<std::array<float, 4>> debug_points;
+  std::vector<SemanticPoint> semantic_points;
   PipelineTimings timings;
   double grid_origin_x{0.0};
   double grid_origin_y{0.0};

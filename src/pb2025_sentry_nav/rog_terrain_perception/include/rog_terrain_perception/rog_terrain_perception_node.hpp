@@ -42,6 +42,7 @@ private:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr obstacle_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr overhead_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr layer_type_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr semantic_pub_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
       param_cb_handle_;
 

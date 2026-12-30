@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #ifdef ROG_TERRAIN_USE_TBB
 #include <tbb/parallel_for.h>
@@ -19,6 +20,7 @@ struct Patch {
   float x{}, y{}, z{};
   int region{};
   float height{};
+  bool reliable{};
 };
 
 std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
@@ -107,6 +109,7 @@ std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
       const double h = .5 * (pairs[(count - 1) / 2] + pairs[count / 2]);
       if (std::abs(h - cols[i].surface_z) > .5 * dz)
         continue;
+      p.reliable = true;
       p.height = float(.75 * h + .25 * cols[i].surface_z);
       scratch.z_smooth[i] = .5 * (z[i] + p.height);
     }
@@ -244,7 +247,8 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
 
   std::vector<Patch> patches;
   if (cfg.sparse_beam_evidence)
-    patches = segmentGround(nx, ny, resolution, z_quantum, cfg, active_cols, scratch);
+    patches =
+        segmentGround(nx, ny, resolution, z_quantum, cfg, active_cols, scratch);
 
   // Pass 2: 8-direction cross-shadow drop-off + adaptive plane-fit slope +
   // continuous soft traversal cost (1..soft_slope_max_cost).
@@ -744,9 +748,52 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
     denoiseClass(SemanticType::DROP_OFF, 2);
   }
   // Raw heights remain authoritative for ledges, drops and collisions.
-  for (size_t i=0;i<patches.size();++i)
-    if (patches[i].region && sem_grid[i]==SemanticType::SURFACE)
-      active_cols[i].surface_z=patches[i].height;
+  // A short deadband prevents a retained voxel from becoming a new sample
+  // just because its neighbours changed. Do not carry history across layers.
+  auto &previous = scratch.previous_ground;
+  if (patches.empty()) {
+    previous.clear();
+    return;
+  }
+  const int dx = origin_gx - scratch.previous_x;
+  const int dy = origin_gy - scratch.previous_y;
+  if (previous.size() == total) {
+    for (int ix = 0; ix < nx; ++ix) {
+      if (ix + dx < 0 || ix + dx >= nx)
+        continue;
+      for (int iy = 0; iy < ny; ++iy) {
+        const size_t i = ix * ny_sz + iy;
+        if (iy + dy < 0 || iy + dy >= ny ||
+            sem_grid[i] != SemanticType::SURFACE ||
+            !active_cols[i].from_real_layer || active_cols[i].has_overhead)
+          continue;
+        const float prior = previous[(ix + dx) * ny_sz + (iy + dy)];
+        const float raw = active_cols[i].surface_z;
+        if (!std::isfinite(prior) || std::abs(raw - prior) > .5 * z_quantum)
+          continue;
+        auto &p = patches[i];
+        if (p.reliable) {
+          p.height = std::abs(p.height - prior) < 2 * height_bin
+                         ? prior
+                         : .65f * prior + .35f * p.height;
+        } else if (std::abs(raw - prior) <= 2 * height_bin) {
+          active_cols[i].surface_z = prior;
+        }
+      }
+    }
+  }
+  previous.assign(total, std::numeric_limits<float>::quiet_NaN());
+  scratch.previous_x = origin_gx;
+  scratch.previous_y = origin_gy;
+  for (size_t i = 0; i < total; ++i) {
+    auto &a = active_cols[i];
+    if (sem_grid[i] != SemanticType::SURFACE || !a.from_real_layer ||
+        a.has_overhead)
+      continue;
+    if (patches[i].reliable)
+      a.surface_z = patches[i].height;
+    previous[i] = a.surface_z;
+  }
 }
 
 } // namespace semantics

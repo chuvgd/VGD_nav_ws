@@ -143,13 +143,20 @@ void VoxelBitboardMap::applyMiss(size_t cidx, int local_zi, size_t vidx,
   if (cell.last_frame == hit_tag || cell.last_frame == frame_tag) {
     return;
   }
+  const bool consecutive_miss =
+      frame_tag > 1 && cell.last_frame == frame_tag - 1;
   cell.last_frame = frame_tag;
   const int l_min = std::max(-127, config_.l_min);
   const int prev = static_cast<int>(cell.log_odds);
   if (prev <= l_min) {
     return;
   }
-  const int next = std::max(l_min, prev - config_.l_miss_ray);
+  int next = std::max(l_min, prev - config_.l_miss_ray);
+  // A saturated hit can otherwise remain unknown after two independent
+  // traversals. Keep the first miss reversible and never overrule a hit.
+  if (config_.sparse_beam_evidence && consecutive_miss && prev > 0 &&
+      next >= 0 && next < config_.l_occ_thresh && config_.l_miss_ray > 0)
+    next = std::max(l_min, -1);
   cell.log_odds = static_cast<int8_t>(next);
 
   const uint64_t bit = uint64_t{1} << local_zi;

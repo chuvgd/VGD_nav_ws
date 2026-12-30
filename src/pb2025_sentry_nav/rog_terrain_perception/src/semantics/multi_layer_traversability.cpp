@@ -811,9 +811,52 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
     }
     return count * map.resolution_ * map.resolution_ >= .10;
   };
-  const auto measuredFloor = [&](int ix, int iy) {
-    for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x)
-      for (int y = std::max(0, iy - 2); y <= std::min(ny - 1, iy + 2); ++y)
+  // A noisy landing produces a biased maximum when several scans share
+  // a voxel. Estimate its level from one mid-face vote per column. This
+  // is a veto on an ungrounded body classification, never a free-space seed.
+  const auto coherentLanding = [&](int ix, int iy, const VerticalLayer &run,
+                                   float climb) {
+    const int radius = static_cast<int>(std::ceil(.35 * inv_res_xy));
+    const float center = .5f * (run.z_bot + run.z_top);
+    if (run.z_top - run.z_bot > min_clear || center < rz_f + step_h - res_z ||
+        center > rz_f + cfg.max_drop_height + res_z)
+      return false;
+    std::vector<float> levels;
+    for (int x = std::max(0, ix - radius); x <= std::min(nx - 1, ix + radius);
+         ++x)
+      for (int y = std::max(0, iy - radius); y <= std::min(ny - 1, iy + radius);
+           ++y) {
+        const auto &c = col_layers[x * ny_sz + y];
+        if (!c.count)
+          continue;
+        const auto &l = c.layers[0];
+        if (l.z_bot < center - step_h && l.z_top >= center - step_h - min_clear)
+          return false;
+        if (l.passable_headroom && l.z_top - l.z_bot <= min_clear &&
+            std::abs(l.z_top - center) < step_h)
+          levels.push_back(.5f * (l.z_top + l.z_bot));
+      }
+    if (levels.size() * map.resolution_ * map.resolution_ < .10)
+      return false;
+    auto mid = levels.begin() + levels.size() / 2;
+    std::nth_element(levels.begin(), mid, levels.end());
+    const float rise = *mid - rz_f;
+    if (rise <= step_h || rise >= cfg.max_drop_height ||
+        climb < rise - two_bins || std::abs(*mid - center) > res_z ||
+        run.z_top > *mid + step_h)
+      return false;
+    const auto support =
+        std::count_if(levels.begin(), levels.end(), [&](float z) {
+          return std::abs(z - *mid) <= .5f * res_z;
+        });
+    return support * map.resolution_ * map.resolution_ >= .10 &&
+           4 * size_t(support) >= 3 * levels.size();
+  };
+  const auto measuredFloor = [&](int ix, int iy, int radius = 2) {
+    for (int x = std::max(0, ix - radius); x <= std::min(nx - 1, ix + radius);
+         ++x)
+      for (int y = std::max(0, iy - radius); y <= std::min(ny - 1, iy + radius);
+           ++y)
         if (active_cols[x * ny_sz + y].from_real_layer)
           return true;
     return false;
@@ -823,7 +866,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
   // support a suspended surface. Never project this uncertainty as free.
   const auto uncertainClearance = [&](int ix, int iy, float ref, float bottom,
                                       float predicted) {
-    if (std::abs(predicted - ref) > res_z ||
+    if (std::abs(predicted - ref) > 1.5f * res_z ||
         bottom < predicted + robot_h - res_z)
       return false;
     float floors[25];
@@ -834,13 +877,26 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
         if (a.from_real_layer && std::abs(a.surface_z - ref) <= res_z)
           floors[nf++] = a.surface_z;
       }
+    // With no local floor, the flood frontier may carry a noisy high
+    // point across an occlusion. Test clearance against the lower estimate
+    // only for a suspended band. Leave ambiguous cells unknown.
     float ground = predicted;
     if (nf >= 3) {
       std::nth_element(floors, floors + nf / 2, floors + nf);
       ground = floors[nf / 2];
     }
+    const bool weak_floor =
+        nf == 0 && ref > predicted &&
+        col_layers[ix * ny_sz + iy].layers[0].z_top - bottom <=
+            min_clear + res_z &&
+        !measuredFloor(ix, iy, 4);
+    if (weak_floor && bottom >= predicted + robot_h &&
+        suspendedBand(ix, iy, bottom))
+      return true;
     if (bottom < ground + robot_h - res_z)
       return false;
+    const bool ungrounded =
+        weak_floor && bottom >= predicted + robot_h - .5f * res_z;
     int votes = 0, clear = 0, rays = 0;
     int row[5]{}, col[5]{}, diag[9]{}, anti[9]{};
     for (int x = std::max(0, ix - 2); x <= std::min(nx - 1, ix + 2); ++x)
@@ -855,7 +911,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
         // A continuous low edge or hanging rib can be narrower than
         // the consensus window. Three low returns along any grid direction take
         // priority.
-        if (l.z_bot < ground + robot_h) {
+        if (l.z_bot < ground + robot_h - (ungrounded ? .5f * res_z : 0.f)) {
           const int u = x - ix + 2, v = y - iy + 2;
           if (++row[u] >= 3 || ++col[v] >= 3 || ++diag[u + v] >= 3 ||
               ++anti[u - v + 4] >= 3)
@@ -915,10 +971,13 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
           const bool landing =
               cl.count == 1 && near_crest && grade > .12 &&
               grade <= std::tan(cfg.max_slope_deg * M_PI / 180.) &&
-              rise > step_h && rise < cfg.max_drop_height &&
-              run.z_top - run.z_bot <= face.thickness &&
-              climb >= rise - two_bins && std::abs(ref_gz - rz_f) < res_z &&
-              plateau(ix, iy, run.z_top);
+              ((std::abs(ref_gz - rz_f) < res_z && rise > step_h &&
+                rise < cfg.max_drop_height &&
+                run.z_top - run.z_bot <= face.thickness &&
+                climb >= rise - two_bins && plateau(ix, iy, run.z_top)) ||
+               (cfg.sparse_beam_evidence &&
+                std::abs(ref_gz - rz_f) < 1.5f * res_z &&
+                !measuredFloor(ix, iy) && coherentLanding(ix, iy, run, climb)));
           // A detached, thin return near the analysis limit without any
           // local ground reference needs parallax. Repeated frames do not vote.
           // A high, thin top alone is also consistent with a solid step.

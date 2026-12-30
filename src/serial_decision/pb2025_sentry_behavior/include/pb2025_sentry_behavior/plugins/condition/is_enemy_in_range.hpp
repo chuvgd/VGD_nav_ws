@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "behaviortree_cpp/condition_node.h"
+#include "pb2025_sentry_behavior/tools/vision_string.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "std_msgs/msg/string.hpp"
 
@@ -23,6 +24,7 @@ public:
 private:
   BT::NodeStatus checkEnemyInRange();
 
+  rclcpp::Clock clock_{RCL_STEADY_TIME};
   rclcpp::Logger logger_ = rclcpp::get_logger("IsEnemyInRangeCondition");
 };
 

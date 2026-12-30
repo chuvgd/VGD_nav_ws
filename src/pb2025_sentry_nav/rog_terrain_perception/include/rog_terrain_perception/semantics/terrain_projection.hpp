@@ -1,6 +1,7 @@
 #ifndef ROG_TERRAIN_PERCEPTION__SEMANTICS__TERRAIN_PROJECTION_HPP_
 #define ROG_TERRAIN_PERCEPTION__SEMANTICS__TERRAIN_PROJECTION_HPP_
 
+#include "rog_terrain_perception/types/semantic_types.hpp"
 #include <Eigen/Dense>
 #include <array>
 #include <cstdint>
@@ -22,6 +23,7 @@ struct TerrainProjectionOptions {
   bool pub_ground{false};
   bool pub_overhead{false};
   bool pub_debug{false};
+  std::vector<SemanticPoint> *semantic_points{nullptr};
 };
 
 // Stage 6: Build Nav2 OccupancyGrid (lethal-only -1/100 or tri-state 0/-1/100)

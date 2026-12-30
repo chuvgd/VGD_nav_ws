@@ -11,9 +11,9 @@ namespace semantics {
 uint64_t sparseVerticalGaps(uint64_t hits, uint64_t free_bits) {
   if (!hits || !(hits & (hits - 1)))
     return 0;
-  const int lo = __builtin_ctzll(hits);
-  const int hi = 63 - __builtin_clzll(hits);
-  if (2 * (__builtin_popcountll(hits) - 1) > hi - lo)
+  const auto profile = occupiedSpan(hits);
+  const int lo = profile.lo, hi = profile.hi;
+  if (profile.density() > .5f)
     return 0;
   const uint64_t span = (~uint64_t{0} << lo) & (~uint64_t{0} >> (63 - hi));
   const uint64_t gaps = span & free_bits & ~hits;

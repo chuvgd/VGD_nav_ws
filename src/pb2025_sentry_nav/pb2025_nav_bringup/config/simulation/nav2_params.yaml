@@ -124,6 +124,7 @@ rog_terrain_perception:
     ground_topic: rog_terrain/ground_points
     overhead_topic: rog_terrain/overhead_points
     layer_type_topic: rog_terrain/layer_type
+    semantic_topic: rog_terrain/semantic_points
     odom_frame: odom
     sensor_frame: front_mid360
     robot_frame: base_footprint

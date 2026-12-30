@@ -1,7 +1,6 @@
 #include "pb2025_sentry_behavior/plugins/condition/is_enemy_in_range.hpp"
 
 #include <cmath>
-#include <limits>
 
 namespace pb2025_sentry_behavior
 {
@@ -21,25 +20,14 @@ BT::NodeStatus IsEnemyInRangeCondition::checkEnemyInRange()
     return BT::NodeStatus::FAILURE;
   }
 
-  std::string current_data = msg.value().data;
-  if (current_data.empty()) {
+  double x, y;
+  bool detected;
+  if (!parseVisionString(msg->data, x, y, detected)) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, clock_, 2000, "Invalid vision data, expected x,y,flag,id: '%s'", msg->data.c_str());
     return BT::NodeStatus::FAILURE;
   }
-
-  // vision format: x,y,flag,id
-  std::vector<std::string> parts;
-  std::stringstream ss(current_data);
-  std::string item;
-  while (std::getline(ss, item, ',')) {
-    parts.push_back(item);
-  }
-
-  if (parts.size() < 4) {
-    return BT::NodeStatus::FAILURE;
-  }
-
-  // 先看有没有检测到敌人
-  if (parts[2] != "1" && parts[2] != "1.0" && parts[2] != "1.000000") {
+  if (!detected) {
     return BT::NodeStatus::FAILURE;
   }
 
@@ -50,14 +38,6 @@ BT::NodeStatus IsEnemyInRangeCondition::checkEnemyInRange()
     return BT::NodeStatus::FAILURE;
   }
 
-  double x;
-  double y;
-  try {
-    x = std::stod(parts[0]);
-    y = std::stod(parts[1]);
-  } catch (const std::exception &) {
-    return BT::NodeStatus::FAILURE;
-  }
   const double distance = std::hypot(x, y);
 
   if (distance <= max_distance) {

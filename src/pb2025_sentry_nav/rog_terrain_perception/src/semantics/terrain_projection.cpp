@@ -1,5 +1,7 @@
 #include "rog_terrain_perception/semantics/terrain_projection.hpp"
 
+#include "rog_terrain_perception/semantics/column_features.hpp"
+#include <limits>
 #include <algorithm>
 #include <cstring>
 
@@ -157,6 +159,30 @@ void projectTerrain(const core::VoxelBitboardMap &map,
         terrain_grid[grid_idx] = 0;
       }
 
+      // All consumers use the same classification after temporal confirmation
+      // and isolation filtering. Read the raw ring column, never filled gaps.
+      if (opts.semantic_points && vis_sem != SemanticType::UNKNOWN) {
+        const uint64_t hits = map.col_occ_bits_[r_cidx];
+        const auto span = occupiedSpan(hits);
+        const float missing = std::numeric_limits<float>::quiet_NaN();
+        uint8_t flags = ac.from_real_layer && ac.has_surface
+                            ? SemanticPoint::MeasuredGround
+                            : 0;
+        if (hasFreshHit(map, r_cidx))
+          flags |= SemanticPoint::FreshColumn;
+        if (sparseVerticalGaps(hits, map.col_free_bits_[r_cidx]))
+          flags |= SemanticPoint::RayGap;
+        const float z = confirmed_lethal     ? map.obs_z_[r_cidx]
+                        : confirmed_overhead ? map.ov_z_[r_cidx]
+                                             : ac.surface_z;
+        opts.semantic_points->push_back(
+            {float(cell_wx), float(cell_wy), z,
+             ac.has_surface ? ac.surface_z : missing,
+             hits ? float(map.z_world_lut_[span.lo]) : missing,
+             hits ? float(map.z_world_lut_[span.hi]) : missing, span.density(),
+             static_cast<uint8_t>(vis_sem), terrain_grid[grid_idx],
+             static_cast<uint8_t>(span.count), flags});
+      }
       if (opts.pub_debug && vis_sem != SemanticType::UNKNOWN) {
         uint8_t r = 0, g = 0, b = 0;
         switch (vis_sem) {
