@@ -50,7 +50,7 @@ void RogTerrainLayer::onInitialize() {
   default_value_ = nav2_costmap_2d::NO_INFORMATION;
 
   matchSize();
-  current_ = true;
+  current_ = !enabled_;
 
   RCLCPP_INFO(node->get_logger(),
               "RogTerrainLayer (Atomic OccupancyGrid Mirror) initialized: "
@@ -116,7 +116,7 @@ void RogTerrainLayer::reset() {
   last_applied_grid_.reset();
   last_msg_time_ns_ = -1;
   last_applied_ns_ = -1;
-  current_ = true;
+  current_ = !enabled_;
 }
 
 void RogTerrainLayer::clearArea(int start_x, int start_y, int end_x, int end_y,
@@ -150,7 +150,12 @@ void RogTerrainLayer::clearArea(int start_x, int start_y, int end_x, int end_y,
 
 void RogTerrainLayer::gridCallback(
     const nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
-  if (!enabled_ || !msg) {
+  // An unusable grid must not replace a good snapshot or renew its timeout.
+  if (!enabled_ || !msg || msg->header.frame_id.empty() ||
+      msg->header.stamp.sec < 0 || !(msg->info.resolution > 0) ||
+      !std::isfinite(msg->info.resolution) || msg->data.empty() ||
+      msg->data.size() !=
+          static_cast<size_t>(msg->info.width) * msg->info.height) {
     return;
   }
 
@@ -220,14 +225,21 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
   // Check observation_timeout_ freshness against both reception and last
   // successful application (clears frozen snapshots if TF fails continuously).
   const int64_t now_ns = clock_->now().nanoseconds();
-  const int64_t timeout_ns =
-      static_cast<int64_t>(observation_timeout_ * 1e9);
-  const bool msg_stale = (observation_timeout_ > 0.0 && msg_time_ns >= 0 &&
-                          (now_ns - msg_time_ns) > timeout_ns);
-  const bool apply_stale = (observation_timeout_ > 0.0 &&
-                            applied_time_ns >= 0 &&
-                            (now_ns - applied_time_ns) > timeout_ns);
-  const bool stale = msg_stale || apply_stale;
+  const int64_t timeout_ns = static_cast<int64_t>(observation_timeout_ * 1e9);
+  // Receiving an old snapshot repeatedly must not renew its lifetime.
+  // A zero header stamp has no source clock; use reception time only.
+  const int64_t stamp_ns =
+      grid ? rclcpp::Time(grid->header.stamp).nanoseconds() : 0;
+  auto expired = [&](int64_t time) {
+    return time < 0 || now_ns < time ||
+           (timeout_ns > 0 && now_ns - time > timeout_ns);
+  };
+  const bool msg_stale =
+      expired(msg_time_ns) ||
+      (stamp_ns > 0 && timeout_ns > 0 && now_ns - stamp_ns > timeout_ns);
+  // No successful application yet (or after clearing a stale snapshot)
+  // is never current. Only a successful transform can restore readiness.
+  const bool apply_stale = expired(applied_time_ns);
 
   if (!grid || msg_stale) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -236,7 +248,7 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
     }
     last_applied_grid_.reset();
     last_applied_ns_ = -1;
-    current_ = !stale;
+    current_ = false;
     return;
   }
 
@@ -321,6 +333,9 @@ void RogTerrainLayer::updateBounds(double robot_x, double robot_y,
       const double max_range_sq = max_data_range_ * max_data_range_;
 
       std::lock_guard<std::mutex> lock(mutex_);
+      // A reset may have invalidated the snapshot during TF lookup.
+      if (!latest_grid_)
+        return;
       // Atomically clear previous snapshot cells back to NO_INFORMATION.
       clearActiveCells(min_x, min_y, max_x, max_y);
 

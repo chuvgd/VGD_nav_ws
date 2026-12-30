@@ -57,4 +57,10 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_terrain_tf.cpp")
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_terrain_tf tests/test_terrain_tf.cpp)
+  target_link_libraries(test_terrain_tf ${PROJECT_NAME})
+endif()
+
 ament_package()

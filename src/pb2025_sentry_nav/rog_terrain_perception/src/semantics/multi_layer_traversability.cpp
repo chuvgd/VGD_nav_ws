@@ -613,9 +613,14 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
         // Fast path for empty columns (no floor, no ceiling): stays 100%
         // L2-resident and NEVER touches the 128-byte ColumnLayers struct.
         if (n_cnt == 0) {
-          if (scratch.visited_layer_mask[nu] != 0) {
+          // A newly reached measured floor resets the gap budget. A cell
+          // visited earlier from farther away can now have a shorter path.
+          // Only relax the same floor; never transfer reach across levels.
+          const bool visited = scratch.visited_layer_mask[nu] != 0;
+          if (visited &&
+              (cur_gap + 1 >= scratch.gap_dist[nu] ||
+               std::abs(active_cols[nu].surface_z - gap_floor) > two_bins))
             continue;
-          }
           uint8_t max_gap = max_gap_normal;
           if (cur_under_overhead) {
             max_gap = max_gap_tunnel;
@@ -631,7 +636,8 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
           scratch.gap_dist[nu] = static_cast<uint8_t>(cur_gap + 1);
           ActiveColumn &nac = active_cols[nu];
           nac.reached = 1;
-          nac.surface_z = gap_floor;
+          if (!visited)
+            nac.surface_z = gap_floor;
           scratch.gap_queue.push_back(packState(nix, niy, kVirtualGapLayer));
           continue;
         }

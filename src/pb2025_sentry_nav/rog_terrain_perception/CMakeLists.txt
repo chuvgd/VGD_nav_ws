@@ -96,6 +96,13 @@ install(
   DESTINATION include
 )
 
+foreach(test_name IN ITEMS test_voxel_time test_ground_gap test_semantic_evidence)
+  if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}.cpp")
+    ament_add_gtest(${test_name} tests/${test_name}.cpp)
+    target_link_libraries(${test_name} rog_terrain_core)
+  endif()
+endforeach()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_terrain_core.cpp")
   ament_add_gtest(test_terrain_core test/test_terrain_core.cpp)
   if(TARGET test_terrain_core)

@@ -131,10 +131,10 @@ rog_terrain_perception:
     tf_timeout: 0.1
     publish_rate: 25.0
     resolution: 0.05
-    resolution_z: 0.04
-    window_size_x: 12.0
-    window_size_y: 12.0
-    window_size_z: 2.56
+    resolution_z: 0.025
+    window_size_x: 10.0
+    window_size_y: 10.0
+    window_size_z: 1.5
     z_lower_margin: 0.8
     l_hit: 36
     l_miss_ray: 18
@@ -146,8 +146,8 @@ rog_terrain_perception:
     body_decay_keep: 0.35
     body_decay_clear: 0.85
     min_clearance: 0.08
-    robot_height: 0.235
-    clearance_margin: 0.010  # Extra headroom above the folded body.
+    robot_height: 0.20
+    clearance_margin: 0.005  # Extra headroom above the folded body.
     column_gap_fill: 0.15
     step_height_thresh: 0.075
     tunnel_gap_max_dist: 2.0
@@ -163,8 +163,8 @@ rog_terrain_perception:
     terrain_analysis_max_range: 3.2
     min_body_obs_neighbors: 2
     max_data_range: 10.0
-    self_filter_radius: 0.5
-    self_filter_height: 0.65
+    self_filter_radius: 0.4
+    self_filter_height: 0.5
     enable_raycasting: true
     enable_parallel: true
     emit_free_cells: false
@@ -265,6 +265,7 @@ pointcloud_to_laserscan:
     range_min: 0.3
     range_max: 10.0
     use_inf: true
+    wait_for_first_hit: true  # Avoid initializing stationary SLAM with all-inf ranges.
 
 slam_toolbox:
   ros__parameters:

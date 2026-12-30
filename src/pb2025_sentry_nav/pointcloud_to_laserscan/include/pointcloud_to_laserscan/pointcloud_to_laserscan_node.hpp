@@ -93,6 +93,7 @@ private:
   double min_height_, max_height_, min_intensity_, max_intensity_, angle_min_,
       angle_max_, angle_increment_, scan_time_, range_min_, range_max_;
   bool use_inf_;
+  bool waiting_for_first_hit_;
   double inf_epsilon_;
 };
 

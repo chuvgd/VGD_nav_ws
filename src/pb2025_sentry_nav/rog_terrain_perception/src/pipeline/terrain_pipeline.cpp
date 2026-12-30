@@ -16,12 +16,44 @@ inline double elapsedUs(std::chrono::steady_clock::time_point t0,
                         std::chrono::steady_clock::time_point t1) {
   return std::chrono::duration<double, std::micro>(t1 - t0).count();
 }
+// A single scan may confirm a solid face only when multiple adjacent
+// columns have measured vertical extent inside the collision envelope.
+// Never use gap filling, old hits or a horizontal sheet as vertical evidence.
+bool freshVerticalSpan(const core::VoxelBitboardMap &map, size_t col,
+                       double floor, const TerrainConfig &cfg) {
+  const double dz = map.resolution_z_;
+  const double low = floor + cfg.min_clearance;
+  const double high = floor + cfg.robot_height + cfg.clearance_margin;
+  const int first = std::max(0, int(std::floor(low / dz)) - map.origin_gz_);
+  const int last =
+      std::min(map.nz_ - 1, int(std::floor(high / dz)) - map.origin_gz_);
+  double bottom = high;
+  for (int z = first; z <= last; ++z) {
+    const auto idx = col * map.nz_ + map.wz_lut_[z];
+    if (!(map.col_occ_bits_[col] & (uint64_t{1} << z)) ||
+        map.voxels_[idx].last_frame != (0x80u | map.frame_tag_))
+      continue;
+    const auto bounds = map.hit_bounds_[idx];
+    const double base = map.z_world_lut_[z] - dz * .5;
+    const double lo = base + (bounds >> 4) * dz / 16;
+    const double hi = base + ((bounds & 15) + 1) * dz / 16;
+    if (lo >= low && hi <= high && hi > lo) {
+      bottom = std::min(bottom, hi);
+      if (lo - bottom >= std::max(dz, cfg.min_clearance * .5))
+        return true;
+    }
+  }
+  return false;
+}
+
 // A small component must not earn a second confirmation
 // from the same cached returns. Use the immutable post-denoise labels and
 // keep confirmed obstacles, steps and drops on their normal decay path.
 void checkSparseSupport(const core::VoxelBitboardMap &map,
                         const std::vector<SemanticType> &labels,
-                        std::vector<ActiveColumn> &cols) {
+                        std::vector<ActiveColumn> &cols,
+                        const TerrainConfig &cfg,
+                        const semantics::MultiLayerScratch &ground) {
   const int ny = map.ny_;
   for (size_t i = 0; i < labels.size(); ++i) {
     if (labels[i] != SemanticType::BODY_OBSTACLE ||
@@ -44,8 +76,12 @@ void checkSparseSupport(const core::VoxelBitboardMap &map,
           return true;
       return false;
     };
-    if (freshBody(ring))
+    if (freshBody(ring)) {
+      if (ground.ref_ground_valid[i] &&
+          freshVerticalSpan(map, ring, ground.ref_ground_z[i], cfg))
+        cols[i].has_body_obs = ActiveColumn::DenseBody;
       continue;
+    }
     const bool measured = zi >= 0 && zi < map.nz_ &&
                           (map.col_occ_bits_[ring] & (uint64_t{1} << zi));
     // A ray through the collision band contradicts this particular
@@ -291,9 +327,13 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
     return false;
   }
 
+  // Use the same tick boundaries as hit_tick, even with jittery cloud stamps.
   const double decay_dt =
-      has_last_decay_ ? std::clamp(input.stamp_sec - last_decay_sec_, 0.0, 2.0)
-                      : min_pub_dt;
+      has_last_decay_
+          ? (std::floor(rel_sec * 100.) -
+             std::floor((last_decay_sec_ - time_origin_sec_) * 100.)) /
+                100.
+          : 0.;
   has_last_decay_ = true;
   last_decay_sec_ = input.stamp_sec;
 
@@ -322,7 +362,8 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const auto t_slope = Clock::now();
 
   if (config_.sparse_beam_evidence)
-    checkSparseSupport(map_, sem_grid_, active_cols_);
+    checkSparseSupport(map_, sem_grid_, active_cols_, config_,
+                       multi_layer_scratch_);
 
   // Stage 5: 2-frame Schmitt-trigger temporal hysteresis.
   semantics::applyTemporalFilter(

@@ -79,6 +79,7 @@ PointCloudToLaserScanNode::PointCloudToLaserScanNode(
   range_max_ =
       this->declare_parameter("range_max", std::numeric_limits<double>::max());
   inf_epsilon_ = this->declare_parameter("inf_epsilon", 1.0);
+  waiting_for_first_hit_ = this->declare_parameter("wait_for_first_hit", false);
   use_inf_ = this->declare_parameter("use_inf", true);
 
   pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>(
@@ -196,6 +197,7 @@ void PointCloudToLaserScanNode::cloudCallback(
     }
   }
 
+  bool has_hit = false;
   auto update_scan = [&](float x, float y, float z, float intensity) {
     if (std::isnan(x) || std::isnan(y) || std::isnan(z)) {
       RCLCPP_DEBUG(this->get_logger(),
@@ -241,7 +243,9 @@ void PointCloudToLaserScanNode::cloudCallback(
 
     // overwrite range at laserscan ray if new range is smaller
     int index = (angle - scan_msg->angle_min) / scan_msg->angle_increment;
-    if (range < scan_msg->ranges[index]) {
+    if (index >= 0 && static_cast<size_t>(index) < scan_msg->ranges.size() &&
+        range < scan_msg->ranges[index]) {
+      has_hit = true;
       scan_msg->ranges[index] = range;
     }
   };
@@ -260,6 +264,17 @@ void PointCloudToLaserScanNode::cloudCallback(
          iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_z) {
       update_scan(*iter_x, *iter_y, *iter_z, 0.0f);
     }
+  }
+  // A stationary SLAM session can retain an empty first scan indefinitely.
+  // Once initialized, preserve no-return scans for clearing free space.
+  if (waiting_for_first_hit_) {
+    if (!has_hit) {
+      RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "Waiting for first in-range obstacle before publishing scans");
+      return;
+    }
+    waiting_for_first_hit_ = false;
   }
   pub_->publish(std::move(scan_msg));
 }

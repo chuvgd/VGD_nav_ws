@@ -26,6 +26,20 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
   const double res = map.resolution_;
   const double self_r_sq = self_filter_radius * self_filter_radius;
 
+  // Read only the immutable evidence grid so row traversal order and
+  // parallel scheduling cannot turn an isolated hit into a confirmed face.
+  const auto coherentFace = [&](int x, int y, float z) {
+    int support = 0;
+    for (int u = std::max(0, x - 1); u <= std::min(nx - 1, x + 1); ++u)
+      for (int v = std::max(0, y - 1); v <= std::min(ny - 1, y + 1); ++v) {
+        const auto &n = active_cols[u * ny_sz + v];
+        if (n.has_body_obs == ActiveColumn::DenseBody &&
+            std::abs(n.body_z - z) <= map.resolution_z_ && ++support >= 3)
+          return true;
+      }
+    return false;
+  };
+
   // Per-column 2-frame Schmitt-trigger hysteresis (0..2, latch >=2, clear ==0)
   // for lethal obstacles and TUNNEL_OVERHEAD.  Each (ix, iy) maps to a unique
   // ring-buffer index (wx_idx, wy_idx), so rows are safely parallelizable.
@@ -63,7 +77,13 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
           const bool stale =
               sem == SemanticType::BODY_OBSTACLE &&
               active_cols[c_idx].has_body_obs == ActiveColumn::CachedBody;
-          if (!stale && map.obs_confirm_cnt_[r_cidx] < 2) {
+          // A measured vertical face has independent spatial support.
+          // Keep the normal release hysteresis after this first observation.
+          if (sem == SemanticType::BODY_OBSTACLE &&
+              active_cols[c_idx].has_body_obs == ActiveColumn::DenseBody &&
+              coherentFace(ix, iy, active_cols[c_idx].body_z)) {
+            map.obs_confirm_cnt_[r_cidx] = 2;
+          } else if (!stale && map.obs_confirm_cnt_[r_cidx] < 2) {
             map.obs_confirm_cnt_[r_cidx]++;
           }
           if (map.obs_confirm_cnt_[r_cidx] >= 2) {

@@ -85,7 +85,9 @@ uint8_t VoxelBitboardMap::nextFrameTag() {
   if (frame_tag_ >= 127) {
     // Clear 7-bit frame tags once every 127 frames (~5s) to prevent aliasing.
     for (auto &cell : voxels_) {
-      cell.last_frame = 0;
+      // 0x80 is never a valid hit (tags start at 1). Preserve only
+      // misses from frame 127 without aliasing a future frame.
+      cell.last_frame = cell.last_frame == 127 ? 0x80 : 0;
     }
     frame_tag_ = 1;
   } else {
@@ -144,7 +146,7 @@ void VoxelBitboardMap::applyMiss(size_t cidx, int local_zi, size_t vidx,
     return;
   }
   const bool consecutive_miss =
-      frame_tag > 1 && cell.last_frame == frame_tag - 1;
+      cell.last_frame == (frame_tag == 1 ? 0x80 : frame_tag - 1);
   cell.last_frame = frame_tag;
   const int l_min = std::max(-127, config_.l_min);
   const int prev = static_cast<int>(cell.log_odds);
@@ -337,27 +339,27 @@ void VoxelBitboardMap::refreshZLut() {
 
 void VoxelBitboardMap::applySparseDecay(double r_z, uint16_t cur_tick,
                                         double decay_dt) {
-  const float g_keep_t =
-      static_cast<float>(std::max(0.0, config_.ground_decay_keep));
-  const float g_clear_t =
-      static_cast<float>(std::max(0.0, config_.ground_decay_clear));
-  const float b_keep_t =
-      static_cast<float>(std::max(0.0, config_.body_decay_keep));
-  const float b_clear_t =
-      static_cast<float>(std::max(0.0, config_.body_decay_clear));
-  if (g_clear_t <= 0.0f && b_clear_t <= 0.0f) {
-    return;
-  }
-
-  auto computeStep = [&](float keep_t, float clear_t) -> int {
-    const double span = std::max(0.05, static_cast<double>(clear_t - keep_t));
-    const double rate = static_cast<double>(std::max(
-                            1, config_.l_max - config_.l_occ_thresh + 1)) /
-                        span;
-    return static_cast<int>(std::max(1.0, std::round(rate * decay_dt)));
+  // Count score boundaries crossed since the previous pass. Quantize
+  // cumulative decay, never the per-frame increment (which can be < 1).
+  struct Fade {
+    int keep, clear, budget;
+    int loss(int age) const {
+      if (age <= keep || clear <= keep)
+        return 0;
+      return (age - keep) * budget / (clear - keep);
+    }
   };
-  const int g_step = computeStep(g_keep_t, g_clear_t);
-  const int b_step = computeStep(b_keep_t, b_clear_t);
+  auto ticks = [](double seconds) {
+    return static_cast<int>(std::lround(std::clamp(seconds, 0., 655.35) * 100));
+  };
+  const int budget = std::max(1, config_.l_max - config_.l_occ_thresh + 1);
+  const Fade ground{ticks(config_.ground_decay_keep),
+                    ticks(config_.ground_decay_clear), budget};
+  const Fade body{ticks(config_.body_decay_keep),
+                  ticks(config_.body_decay_clear), budget};
+  const int elapsed = ticks(decay_dt);
+  if (!ground.clear && !body.clear)
+    return;
 
   const size_t total_cols = static_cast<size_t>(nx_) * static_cast<size_t>(ny_);
   const size_t nz_sz = static_cast<size_t>(nz_);
@@ -387,31 +389,22 @@ void VoxelBitboardMap::applySparseDecay(double r_z, uint16_t cur_tick,
         VoxelCell &cell = voxels_[vidx];
         const double wz = z_world_lut_[static_cast<size_t>(zi)];
         const bool is_ground = (wz <= ground_cut_z);
-        const float keep_t = is_ground ? g_keep_t : b_keep_t;
-        const float clear_t = is_ground ? g_clear_t : b_clear_t;
-        if (clear_t <= 0.0f) {
+        const Fade &fade = is_ground ? ground : body;
+        if (!fade.clear)
           continue;
-        }
-        // Modular 16-bit 10ms age in seconds.
-        const float age = static_cast<float>(
-                              static_cast<uint16_t>(cur_tick - cell.hit_tick)) *
-                          0.01f;
-        if (age > clear_t) {
-          cell.log_odds = 0;
-          cell.hit_tick = 0;
-          remaining &= ~(uint64_t{1} << zi);
-        } else if (age > keep_t) {
-          const int step = is_ground ? g_step : b_step;
-          const int decayed =
-              std::max(0, static_cast<int>(cell.log_odds) - step);
-          if (decayed < occ_thresh) {
-            cell.log_odds = 0;
-            cell.hit_tick = 0;
-            remaining &= ~(uint64_t{1} << zi);
-          } else {
+        // Unsigned subtraction also covers a 16-bit tick rollover.
+        const int age = static_cast<uint16_t>(cur_tick - cell.hit_tick);
+        if (age < fade.clear) {
+          const int step = fade.loss(age) - fade.loss(age - elapsed);
+          const int decayed = static_cast<int>(cell.log_odds) - step;
+          if (decayed >= occ_thresh) {
             cell.log_odds = static_cast<int8_t>(decayed);
+            continue;
           }
         }
+        cell.log_odds = 0;
+        cell.hit_tick = 0;
+        remaining &= ~(uint64_t{1} << zi);
       }
       col_occ_bits_[cidx] = remaining;
     }

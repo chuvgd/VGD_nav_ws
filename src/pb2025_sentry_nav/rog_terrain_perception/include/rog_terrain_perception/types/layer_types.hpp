@@ -27,7 +27,8 @@ struct ColumnLayers {
   uint8_t count{0};
   // Measured bins only. Closing must never manufacture hit evidence.
   bool has_sparse_gap{false};
-  uint8_t supported_bases{0}; // Bit k: adjacent measured hits at layer k's base.
+  uint8_t supported_bases{
+      0}; // Bit k: adjacent measured hits at layer k's base.
   uint64_t occ_closed{0};
   uint64_t free_bits{0};
   std::array<VerticalLayer, kMaxColumnLayers> layers{};
@@ -46,7 +47,12 @@ struct ActiveColumn {
   uint8_t reached{0};
   uint8_t from_real_layer{0};
   uint8_t has_surface{0};
-  enum BodyEvidence : uint8_t { NoBody = 0, SupportedBody = 1, CachedBody = 2 };
+  enum BodyEvidence : uint8_t {
+    NoBody = 0,
+    SupportedBody = 1,
+    CachedBody = 2,
+    DenseBody = 3
+  };
   uint8_t has_body_obs{0};
   uint8_t has_overhead{0};
   uint8_t slope_cost{0}; // Soft traversal cost 0..99 (0 = flat/none)

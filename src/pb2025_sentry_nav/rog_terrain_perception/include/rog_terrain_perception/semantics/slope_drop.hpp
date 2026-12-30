@@ -17,6 +17,7 @@ struct SlopeDropScratch {
   std::vector<uint8_t> denoise_buf;
   // Previous estimated ground in world-grid coordinates, not window indices.
   std::vector<float> previous_ground;
+  std::vector<float> previous_variance;
   int previous_x{}, previous_y{};
 };
 

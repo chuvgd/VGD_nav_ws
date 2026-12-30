@@ -16,12 +16,115 @@ namespace semantics {
 namespace {
 // Unit normals from opposite pairs. Do not differentiate across a hole,
 // projected floor, step or clearance boundary.
+// Recheck uncertain normals on a wider, centred footprint. Opposite
+// samples cancel the intercept. Reject incomplete quadrants, terrace
+// boundaries and bends instead of extrapolating through them.
+bool refineNormal(int x, int y, int nx, int ny, int radius, double res,
+                  double dz, const std::vector<ActiveColumn> &cols,
+                  const SlopeDropScratch &scratch, double &gx, double &gy) {
+  if (x < radius || y < radius || x + radius >= nx || y + radius >= ny)
+    return false;
+  const int center = x * ny + y;
+  const double height = scratch.z_smooth[center];
+  double xx = 0, xy = 0, yy = 0, xz = 0, yz = 0, zz = 0;
+  int pairs = 0;
+  for (int u = 0; u <= radius; ++u) {
+    for (int v = u ? -radius : 1; v <= radius; ++v) {
+      if (u * u + v * v > radius * radius)
+        continue;
+      const int d = u * ny + v;
+      const int a = center + d, b = center - d;
+      for (int i : {a, b}) {
+        if (!scratch.z_smooth_valid[i] || !cols[i].from_real_layer ||
+            cols[i].has_overhead != cols[center].has_overhead)
+          return false;
+      }
+      const double za = scratch.z_smooth[a], zb = scratch.z_smooth[b];
+      if (std::abs(.5 * (za + zb) - height) > dz)
+        return false;
+      const double h = .5 * (za - zb);
+      const double dx = u * res, dy = v * res;
+      xx += dx * dx;
+      xy += dx * dy;
+      yy += dy * dy;
+      xz += dx * h;
+      yz += dy * h;
+      zz += h * h;
+      ++pairs;
+    }
+  }
+  const double det = xx * yy - xy * xy;
+  if (det <= 0)
+    return false;
+  const double ax = (yy * xz - xy * yz) / det;
+  const double ay = (xx * yz - xy * xz) / det;
+  if (zz - ax * xz - ay * yz > pairs * dz * dz / 16 ||
+      std::hypot(ax - gx, ay - gy) * radius * res > dz * .5)
+    return false;
+  gx = ax;
+  gy = ay;
+  return true;
+}
+
 struct Patch {
   float x{}, y{}, z{};
   int region{};
   float height{};
   bool reliable{};
+  float variance{};
 };
+
+// Estimate output height only after collision, ledge and clearance decisions.
+// Symmetric samples on a continuous, nearly level surface cancel a constant
+// grade. Refuse incomplete neighbourhoods and height jumps.
+void estimateGround(int nx, int ny, double res, double dz, double step,
+                    const std::vector<ActiveColumn> &cols,
+                    const std::vector<SemanticType> &labels,
+                    std::vector<Patch> &patches) {
+  for (int x = 2; x < nx - 2; ++x) {
+    for (int y = 2; y < ny - 2; ++y) {
+      const int i = x * ny + y;
+      if (labels[i] != SemanticType::SURFACE || !cols[i].from_real_layer ||
+          cols[i].has_overhead)
+        continue;
+      const double raw = cols[i].surface_z;
+      double sum = 0, sq = 0, gx = 0, gy = 0;
+      int count = 0;
+      for (int u = 0; u <= 2; ++u) {
+        for (int v = u ? -2 : 1; v <= 2; ++v) {
+          const int d = u * ny + v;
+          const int a = i + d, b = i - d;
+          if (!cols[a].from_real_layer || !cols[b].from_real_layer ||
+              cols[a].has_overhead || cols[b].has_overhead ||
+              labels[a] != SemanticType::SURFACE ||
+              labels[b] != SemanticType::SURFACE)
+            continue;
+          const double da = cols[a].surface_z - raw;
+          const double db = cols[b].surface_z - raw;
+          if (std::max(std::abs(da), std::abs(db)) >= std::min(step, 2 * dz))
+            continue;
+          const double h = .5 * (da + db);
+          sum += h;
+          sq += h * h;
+          gx += u * (da - db);
+          gy += v * (da - db);
+          ++count;
+        }
+      }
+      // For a complete 5x5 stencil sum(u^2) = sum(v^2) = 50.
+      if (count != 12 || std::hypot(gx, gy) > 50 * res * .15)
+        continue;
+      const double mean = sum / count;
+      const double variance = std::max(0., sq / count - mean * mean);
+      if (variance > dz * dz / 4 || std::abs(mean) > dz)
+        continue;
+      auto &p = patches[i];
+      p.reliable = true;
+      p.height = float(raw + .9 * mean);
+      p.variance = float(variance / count + dz * dz / 256);
+    }
+  }
+}
 
 std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
                                  const TerrainConfig &cfg,
@@ -109,6 +212,12 @@ std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
       const double h = .5 * (pairs[(count - 1) / 2] + pairs[count / 2]);
       if (std::abs(h - cols[i].surface_z) > .5 * dz)
         continue;
+      // Directional disagreement bounds the precision of this estimate.
+      // The quantization floor prevents a perfectly flat patch from locking.
+      double variance = 0;
+      for (int k = 0; k < count; ++k)
+        variance += (pairs[k] - h) * (pairs[k] - h);
+      p.variance = float(variance / count + dz * dz / 256);
       p.reliable = true;
       p.height = float(.75 * h + .25 * cols[i].surface_z);
       scratch.z_smooth[i] = .5 * (z[i] + p.height);
@@ -505,14 +614,23 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
               const double cyz = sum_yz - sum_y * mz;
               const double det = cxx * cyy - cxy * cxy;
               if (cxx > 1e-4 && cyy > 1e-4 && det > 1e-5) {
-                const double gx = (cyy * cxz - cxy * cyz) / det;
-                const double gy = (cxx * cyz - cxy * cxz) / det;
-                const double slope_tan = std::sqrt(gx * gx + gy * gy);
+                double gx = (cyy * cxz - cxy * cyz) / det;
+                double gy = (cxx * cyz - cxy * cxz) / det;
+                double slope_tan = std::hypot(gx, gy);
                 const double residual_sq =
                     sum_zz - sum_z * mz - gx * cxz - gy * cyz;
                 const bool planar =
                     fit_cnt * 2 >= slope_size * slope_size &&
                     residual_sq <= fit_cnt * height_bin * height_bin;
+                // Only noisy, densely sampled near-limit fits need a second
+                // scale. Preserve sharp ledges, sparse fits and exact planes.
+                if (cfg.sparse_beam_evidence && !planar && ac.from_real_layer &&
+                    fit_cnt * 4 >= 3 * slope_size * slope_size &&
+                    std::abs(slope_tan - max_slope_tan) * patch_width <
+                        z_quantum &&
+                    refineNormal(ix, iy, nx, ny, sr + 2, resolution, z_quantum,
+                                 active_cols, scratch, gx, gy))
+                  slope_tan = std::hypot(gx, gy);
                 bool steep = slope_tan > max_slope_tan;
                 if (steep && planar &&
                     slope_tan <= max_slope_tan + fit_tolerance) {
@@ -523,13 +641,15 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                 // partially observed patch, test the lower slope bound using
                 // the weakest spatial direction of the centred normal matrix.
                 // This is an uncertainty margin, not a calibrated probability.
-                const bool drop_fit = mz < -0.04 && slope_tan >= cfg.drop_slope_tan;
+                const bool drop_fit =
+                    mz < -0.04 && slope_tan >= cfg.drop_slope_tan;
                 if (cfg.sparse_beam_evidence && steep && !drop_fit &&
                     fit_cnt * 2 < slope_size * slope_size) {
                   const double lambda_max =
                       0.5 * (cxx + cyy + std::hypot(cxx - cyy, 2 * cxy));
                   const double variance =
-                      std::max(0.0, residual_sq - fit_cnt * height_bin * height_bin) /
+                      std::max(0.0, residual_sq -
+                                        fit_cnt * height_bin * height_bin) /
                       (fit_cnt - 3);
                   const double margin =
                       2 * std::sqrt(3 * variance * lambda_max / det);
@@ -755,9 +875,11 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
     previous.clear();
     return;
   }
+  estimateGround(nx, ny, resolution, z_quantum, cfg.step_height_thresh,
+                 active_cols, sem_grid, patches);
   const int dx = origin_gx - scratch.previous_x;
   const int dy = origin_gy - scratch.previous_y;
-  if (previous.size() == total) {
+  if (previous.size() == total && scratch.previous_variance.size() == total) {
     for (int ix = 0; ix < nx; ++ix) {
       if (ix + dx < 0 || ix + dx >= nx)
         continue;
@@ -773,9 +895,15 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
           continue;
         auto &p = patches[i];
         if (p.reliable) {
+          const double process = height_bin * height_bin;
+          const double prior_var =
+              scratch.previous_variance[(ix + dx) * ny_sz + iy + dy] + process;
+          const double gain =
+              std::clamp(prior_var / (prior_var + p.variance), .15, .40);
           p.height = std::abs(p.height - prior) < 2 * height_bin
                          ? prior
-                         : .65f * prior + .35f * p.height;
+                         : float(prior + gain * (p.height - prior));
+          p.variance = float((1 - gain) * prior_var);
         } else if (std::abs(raw - prior) <= 2 * height_bin) {
           active_cols[i].surface_z = prior;
         }
@@ -783,6 +911,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
     }
   }
   previous.assign(total, std::numeric_limits<float>::quiet_NaN());
+  scratch.previous_variance.assign(total, float(height_bin * height_bin));
   scratch.previous_x = origin_gx;
   scratch.previous_y = origin_gy;
   for (size_t i = 0; i < total; ++i) {
@@ -790,8 +919,10 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
     if (sem_grid[i] != SemanticType::SURFACE || !a.from_real_layer ||
         a.has_overhead)
       continue;
-    if (patches[i].reliable)
+    if (patches[i].reliable) {
       a.surface_z = patches[i].height;
+      scratch.previous_variance[i] = patches[i].variance;
+    }
     previous[i] = a.surface_z;
   }
 }
