@@ -11,6 +11,11 @@
 namespace rog_terrain_perception {
 namespace semantics {
 
+struct SensorOrigin {
+  double x{}, y{}, z{};
+  bool valid{};
+};
+
 struct SlopeDropScratch {
   std::vector<double> z_smooth;
   std::vector<uint8_t> z_smooth_valid;
@@ -31,7 +36,8 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                        const std::vector<double> &nbr_dist_lut,
                        std::vector<ActiveColumn> &active_cols,
                        const TerrainConfig &cfg, SlopeDropScratch &scratch,
-                       std::vector<SemanticType> &sem_grid);
+                       std::vector<SemanticType> &sem_grid,
+                       const SensorOrigin &sensor = {});
 
 } // namespace semantics
 } // namespace rog_terrain_perception

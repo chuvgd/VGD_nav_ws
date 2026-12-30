@@ -355,10 +355,10 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   const auto t_bfs = Clock::now();
 
   // Stage 4: Parallel active-layer slope, soft traversal cost & drop-off.
-  semantics::classifySlopeDrop(map_.nx_, map_.ny_, map_.origin_gx_,
-                               map_.origin_gy_, map_.resolution_, r_x, r_y,
-                               slope_radius_, nbr_dist_lut_, active_cols_,
-                               config_, slope_scratch_, sem_grid_);
+  semantics::classifySlopeDrop(
+      map_.nx_, map_.ny_, map_.origin_gx_, map_.origin_gy_, map_.resolution_,
+      r_x, r_y, slope_radius_, nbr_dist_lut_, active_cols_, config_,
+      slope_scratch_, sem_grid_, {sx, sy, sz, input.have_sensor_origin});
   const auto t_slope = Clock::now();
 
   if (config_.sparse_beam_evidence)

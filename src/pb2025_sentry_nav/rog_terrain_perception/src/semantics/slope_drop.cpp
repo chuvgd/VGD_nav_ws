@@ -225,6 +225,80 @@ std::vector<Patch> segmentGround(int nx, int ny, double res, double dz,
   }
   return patches;
 }
+// A lower return can lie beyond the normal search radius: the upper lip
+// hides a strip of floor. Extend only along the viewing direction, and
+// only accept a measured landing consistent with the lip's shadow.
+bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
+                const TerrainConfig &cfg, const std::vector<ActiveColumn> &cols,
+                const SensorOrigin &sensor) {
+  const auto &top = cols[x * ny + y];
+  const double z = top.surface_z;
+  const double dz = cfg.resolution_z > 0 ? cfg.resolution_z : res;
+  const double tolerance = std::min(.5 * cfg.max_drop_height, 2 * dz);
+  const auto height = [](const ActiveColumn &c) {
+    return c.has_surface ? c.surface_z : c.observed_z;
+  };
+  const auto lowerPatch = [&](int u, int v, double lower) {
+    int support = 0;
+    for (int i = std::max(0, u - 1); i <= std::min(nx - 1, u + 1); ++i)
+      for (int j = std::max(0, v - 1); j <= std::min(ny - 1, v + 1); ++j) {
+        const auto &c = cols[i * ny + j];
+        if ((c.has_surface || c.observed) && !c.has_body_obs &&
+            std::abs(height(c) - lower) <= tolerance &&
+            z - height(c) >= cfg.max_drop_height && ++support >= 3)
+          return true;
+      }
+    return false;
+  };
+  const double above = sensor.z - z;
+  const bool shadow =
+      sensor.valid && above > dz && top.from_real_layer && !top.has_overhead;
+  int votes = 0;
+  for (int dx = -1; dx <= 1; ++dx)
+    for (int dy = -1; dy <= 1; ++dy) {
+      if (!dx && !dy)
+        continue;
+      const double norm = dx && dy ? std::sqrt(2.) : 1.;
+      const double along = ((wx - sensor.x) * dx + (wy - sensor.y) * dy) / norm;
+      const bool outward = shadow && along > 0;
+      const double limit =
+          outward ? std::max(cfg.drop_lookahead_dist,
+                             std::min(cfg.terrain_analysis_max_range,
+                                      along + cfg.drop_lookahead_dist))
+                  : cfg.drop_lookahead_dist;
+      for (int k = 1; k * res * norm <= limit; ++k) {
+        const int u = x + k * dx, v = y + k * dy;
+        if (u < 0 || u >= nx || v < 0 || v >= ny)
+          break;
+        const auto &c = cols[u * ny + v];
+        if (c.has_body_obs || (c.has_overhead && !c.has_surface))
+          break;
+        if (!c.has_surface && !c.observed)
+          continue;
+        const double lower = height(c), drop = z - lower, dist = k * res * norm;
+        if (drop < cfg.max_drop_height)
+          break;
+        const bool direct = dist <= cfg.drop_lookahead_dist &&
+                            drop >= dist * cfg.drop_slope_tan;
+        // Similar triangles: the ray grazing the lip meets the lower
+        // plane after along * drop / above. Only the visible remainder
+        // counts toward the configured lookahead and grade limits.
+        bool occluded = false;
+        if (outward && k >= 3) {
+          const double visible = dist - along * drop / above;
+          occluded = visible >= -res - along * dz / above &&
+                     visible <= cfg.drop_lookahead_dist &&
+                     drop >= visible * cfg.drop_slope_tan;
+        }
+        if ((direct || occluded) && lowerPatch(u, v, lower)) {
+          if (++votes >= 2 || occluded)
+            return true;
+        }
+        break;
+      }
+    }
+  return false;
+}
 } // namespace
 
 void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
@@ -233,7 +307,8 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                        const std::vector<double> &nbr_dist_lut,
                        std::vector<ActiveColumn> &active_cols,
                        const TerrainConfig &cfg, SlopeDropScratch &scratch,
-                       std::vector<SemanticType> &sem_grid) {
+                       std::vector<SemanticType> &sem_grid,
+                       const SensorOrigin &sensor) {
   if (nx <= 0 || ny <= 0) {
     return;
   }
@@ -266,8 +341,6 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
   const bool emit_soft_cost = cfg.enable_soft_slope_cost;
 
   const double self_r_sq = cfg.self_filter_radius * cfg.self_filter_radius;
-  const int max_look_steps = std::max(
-      2, static_cast<int>(std::ceil(cfg.drop_lookahead_dist / resolution)));
 
   // Resolution-independent thresholds (works seamlessly at 2.5cm and 5cm).
   const double step_max_dist = std::max(0.115, 2.25 * resolution);
@@ -361,8 +434,6 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
 
   // Pass 2: 8-direction cross-shadow drop-off + adaptive plane-fit slope +
   // continuous soft traversal cost (1..soft_slope_max_cost).
-  static constexpr int kDirs[8][2] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
-                                      {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
   std::atomic<bool> any_steep{false};
   std::atomic<bool> any_dropoff{false};
 
@@ -437,85 +508,8 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
             !has_body_obs && scratch.z_smooth_valid[c_idx]) {
           const double z_here = scratch.z_smooth[c_idx];
 
-          // 2a: 8-direction cross-shadow drop-off lookahead.
-          int dropoff_dirs = 0;
-          for (int d = 0; d < 8; ++d) {
-            const int ddx = kDirs[d][0];
-            const int ddy = kDirs[d][1];
-            const double step_len =
-                (ddx != 0 && ddy != 0) ? (resolution * 1.41421356) : resolution;
-            for (int k = 1; k <= max_look_steps; ++k) {
-              const double dist = static_cast<double>(k) * step_len;
-              if (dist > cfg.drop_lookahead_dist) {
-                break;
-              }
-              const int nix = ix + k * ddx;
-              const int niy = iy + k * ddy;
-              if (nix < 0 || nix >= nx || niy < 0 || niy >= ny) {
-                break;
-              }
-              const size_t n_idx =
-                  static_cast<size_t>(nix) * ny_sz + static_cast<size_t>(niy);
-              const ActiveColumn &nac = active_cols[n_idx];
-              if (!nac.valid && !nac.has_surface) {
-                continue;
-              }
-              if (!nac.has_surface && (!nac.observed || nac.has_body_obs)) {
-                if (nac.has_body_obs && static_cast<double>(nac.body_z) >
-                                            z_here + cfg.min_clearance) {
-                  break;
-                }
-                continue;
-              }
-              const double n_z = !nac.has_surface ? nac.observed_z
-                                 : scratch.z_smooth_valid[n_idx]
-                                     ? scratch.z_smooth[n_idx]
-                                     : static_cast<double>(nac.surface_z);
-              const double drop = z_here - n_z;
-              if (drop >= cfg.max_drop_height &&
-                  (drop / dist) >= cfg.drop_slope_tan) {
-                bool lower_supported = false;
-                for (int sx_d = -1; sx_d <= 1 && !lower_supported; ++sx_d) {
-                  const int anx = nix + sx_d;
-                  if (anx < 0 || anx >= nx) {
-                    continue;
-                  }
-                  const size_t arow = static_cast<size_t>(anx) * ny_sz;
-                  for (int sy_d = -1; sy_d <= 1; ++sy_d) {
-                    if (sx_d == 0 && sy_d == 0) {
-                      continue;
-                    }
-                    const int any = niy + sy_d;
-                    if (any < 0 || any >= ny) {
-                      continue;
-                    }
-                    const size_t a_idx = arow + static_cast<size_t>(any);
-                    const ActiveColumn &aac = active_cols[a_idx];
-                    if (aac.has_surface ||
-                        (aac.observed && !aac.has_body_obs)) {
-                      const double a_z =
-                          !aac.has_surface ? aac.observed_z
-                          : scratch.z_smooth_valid[a_idx]
-                              ? scratch.z_smooth[a_idx]
-                              : static_cast<double>(aac.surface_z);
-                      if (std::abs(a_z - n_z) <= 0.10) {
-                        lower_supported = true;
-                        break;
-                      }
-                    }
-                  }
-                }
-                if (lower_supported) {
-                  ++dropoff_dirs;
-                }
-                break;
-              }
-              break;
-            }
-          }
-          if (dropoff_dirs >= 2) {
-            is_dropoff = true;
-          }
+          is_dropoff = isDropEdge(ix, iy, nx, ny, resolution, wx, wy, cfg,
+                                  active_cols, sensor);
 
           // 2b: Immediate step check + adaptive plane-fit slope.
           // Runs on real observed active surfaces even under overhead beams so
@@ -641,9 +635,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                 // partially observed patch, test the lower slope bound using
                 // the weakest spatial direction of the centred normal matrix.
                 // This is an uncertainty margin, not a calibrated probability.
-                const bool drop_fit =
-                    mz < -0.04 && slope_tan >= cfg.drop_slope_tan;
-                if (cfg.sparse_beam_evidence && steep && !drop_fit &&
+                if (cfg.sparse_beam_evidence && steep &&
                     fit_cnt * 2 < slope_size * slope_size) {
                   const double lambda_max =
                       0.5 * (cxx + cyy + std::hypot(cxx - cyy, 2 * cxy));
@@ -656,19 +648,15 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                   steep = slope_tan > max_slope_tan + margin;
                 }
                 if (steep && z_patch_span >= min_patch_span_steep) {
-                  if (drop_fit) {
-                    is_dropoff = true;
-                  } else {
-                    is_steep_or_step = true;
-                    // Only a measured, well-supported ramp may vote. The
-                    // separate step and ledge paths never seed a plane.
-                    if (!planes.empty() && ac.from_real_layer &&
-                        fit_cnt * 2 >= slope_size * slope_size &&
-                        residual_sq <= fit_cnt * z_quantum * z_quantum / 4) {
-                      planes[c_idx] = {
-                          static_cast<float>(gx), static_cast<float>(gy),
-                          static_cast<float>(z_here + mz - gx * mx - gy * my)};
-                    }
+                  is_steep_or_step = true;
+                  // Only a measured, well-supported ramp may vote. The
+                  // separate step and ledge paths never seed a plane.
+                  if (!planes.empty() && ac.from_real_layer &&
+                      fit_cnt * 2 >= slope_size * slope_size &&
+                      residual_sq <= fit_cnt * z_quantum * z_quantum / 4) {
+                    planes[c_idx] = {
+                        static_cast<float>(gx), static_cast<float>(gy),
+                        static_cast<float>(z_here + mz - gx * mx - gy * my)};
                   }
                 } else if (emit_soft_cost && slope_tan > soft_start_tan) {
                   const double u = std::clamp(
@@ -738,8 +726,19 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
         const size_t row_off = static_cast<size_t>(ix) * ny_sz;
         for (int iy = 0; iy < ny; ++iy) {
           const size_t idx = row_off + static_cast<size_t>(iy);
-          if (!scratch.denoise_buf[idx]) {
-            continue;
+          const bool candidate = scratch.denoise_buf[idx];
+          // Close one-cell breaks on the measured upper lip only. Read the
+          // frozen candidate mask so no newly marked cell can spread.
+          if (!candidate) {
+            if (target_sem != SemanticType::DROP_OFF ||
+                sem_grid[idx] != SemanticType::SURFACE ||
+                !active_cols[idx].from_real_layer)
+              continue;
+            const double rx = (origin_gx + ix + .5) * resolution - r_x;
+            const double ry = (origin_gy + iy + .5) * resolution - r_y;
+            const double d2 = rx * rx + ry * ry;
+            if (d2 < self_r_sq || d2 > terrain_max_r_sq)
+              continue;
           }
           int nbr_same = 0;
           for (int dx = -1; dx <= 1; ++dx) {
@@ -756,12 +755,18 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
               if (niy < 0 || niy >= ny) {
                 continue;
               }
-              if (scratch.denoise_buf[nrow + static_cast<size_t>(niy)]) {
+              const size_t j = nrow + static_cast<size_t>(niy);
+              if (scratch.denoise_buf[j] &&
+                  (target_sem != SemanticType::DROP_OFF ||
+                   std::abs(active_cols[idx].surface_z - active_cols[j].surface_z)
+                       <= std::min(z_quantum, cfg.max_drop_height * .5)))
                 ++nbr_same;
-              }
             }
           }
-          if (nbr_same < min_nbrs) {
+          if (!candidate && nbr_same >= min_nbrs) {
+            sem_grid[idx] = target_sem;
+            active_cols[idx].slope_cost = 0;
+          } else if (candidate && nbr_same < min_nbrs) {
             sem_grid[idx] = active_cols[idx].has_overhead
                                 ? SemanticType::TUNNEL_OVERHEAD
                                 : SemanticType::SURFACE;
