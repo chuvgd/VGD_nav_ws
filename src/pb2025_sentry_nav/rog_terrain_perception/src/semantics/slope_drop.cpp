@@ -234,7 +234,9 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
   const auto &top = cols[x * ny + y];
   const double z = top.surface_z;
   const double dz = cfg.resolution_z > 0 ? cfg.resolution_z : res;
-  const double tolerance = std::min(.5 * cfg.max_drop_height, 2 * dz);
+  const bool any_step = cfg.max_drop_height == 0.;
+  const double tolerance =
+      any_step ? 2 * dz : std::min(.5 * cfg.max_drop_height, 2 * dz);
   const auto height = [](const ActiveColumn &c) {
     return c.has_surface ? c.surface_z : c.observed_z;
   };
@@ -244,7 +246,7 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
       for (int j = std::max(0, v - 1); j <= std::min(ny - 1, v + 1); ++j) {
         const auto &c = cols[i * ny + j];
         if ((c.has_surface || c.observed) && !c.has_body_obs &&
-            std::abs(height(c) - lower) <= tolerance &&
+            std::abs(height(c) - lower) <= tolerance && z > height(c) &&
             z - height(c) >= cfg.max_drop_height && ++support >= 3)
           return true;
       }
@@ -276,8 +278,32 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
         if (!c.has_surface && !c.observed)
           continue;
         const double lower = height(c), drop = z - lower, dist = k * res * norm;
-        if (drop < cfg.max_drop_height)
+        if (drop <= 0 || drop < cfg.max_drop_height)
           break;
+        // Below the reliable multi-voxel grade regime, require two
+        // distinct terraces. Compare the jump with local variation on
+        // both sides, including along the fall line (reject ramps).
+        if (any_step && (drop < 2 * dz || drop < dist * cfg.drop_slope_tan) &&
+            dist <= cfg.drop_lookahead_dist) {
+          const auto level = [&](int a, int b, double ref) {
+            if (a < 0 || b < 0 || a >= nx || b >= ny)
+              return false;
+            const auto &p = cols[a * ny + b];
+            return (p.has_surface || p.observed) && !p.has_body_obs &&
+                   std::abs(height(p) - ref) < drop * .3;
+          };
+          if (level(x - dx, y - dy, z) && level(u + dx, v + dy, lower)) {
+            int support = 0;
+            for (int j : {-2, -1, 1, 2})
+              if (level(x - j * dy, y + j * dx, z) &&
+                  level(u - j * dy, v + j * dx, lower))
+                ++support;
+            if (support >= 3)
+              return true;
+          }
+          if (drop < 2 * dz)
+            break;
+        }
         const bool direct = dist <= cfg.drop_lookahead_dist &&
                             drop >= dist * cfg.drop_slope_tan;
         // Similar triangles: the ray grazing the lip meets the lower
@@ -352,7 +378,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
   const double height_bin = z_quantum / 16.0;
   const double fit_tolerance = height_bin / patch_width;
   // Separate vertical span thresholds:
-  // - Lethal STEEP_SLOPE / DROP_OFF requires a genuine multi-voxel elevation
+  // - Lethal STEEP_SLOPE requires a genuine multi-voxel elevation
   //   span (~0.097m @ 5cm) so 1-voxel LiDAR floor quantization noise (0.05m)
   //   can never trigger false lethal walls inside narrow tunnels.
   // - Non-lethal soft slope cost uses a lower span (~0.051m) to smoothly score
@@ -740,6 +766,12 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
             if (d2 < self_r_sq || d2 > terrain_max_r_sq)
               continue;
           }
+          // Zero policy: tolerate noise between independently detected
+          // lips, but never fill across even a small measured step.
+          const double lip_tolerance =
+              cfg.max_drop_height > 0.
+                  ? std::min(z_quantum, cfg.max_drop_height * .5)
+                  : (candidate ? z_quantum : 0.);
           int nbr_same = 0;
           for (int dx = -1; dx <= 1; ++dx) {
             const int nix = ix + dx;
@@ -758,8 +790,8 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
               const size_t j = nrow + static_cast<size_t>(niy);
               if (scratch.denoise_buf[j] &&
                   (target_sem != SemanticType::DROP_OFF ||
-                   std::abs(active_cols[idx].surface_z - active_cols[j].surface_z)
-                       <= std::min(z_quantum, cfg.max_drop_height * .5)))
+                   std::abs(active_cols[idx].surface_z -
+                            active_cols[j].surface_z) <= lip_tolerance))
                 ++nbr_same;
             }
           }

@@ -114,8 +114,8 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
       node.declare_parameter<double>("max_slope_deg", cfg.max_slope_deg), 1.0,
       85.0);
   cfg.max_drop_height =
-      std::max(0.02, node.declare_parameter<double>("max_drop_height",
-                                                    cfg.max_drop_height));
+      std::max(0.0, node.declare_parameter<double>("max_drop_height",
+                                                   cfg.max_drop_height));
   cfg.drop_slope_tan =
       std::max(0.05, node.declare_parameter<double>("drop_slope_tan",
                                                     cfg.drop_slope_tan));
@@ -237,7 +237,7 @@ bool applyRuntimeParameterUpdates(const std::vector<rclcpp::Parameter> &params,
     } else if (name == "max_slope_deg") {
       next.max_slope_deg = std::clamp(p.as_double(), 1.0, 85.0);
     } else if (name == "max_drop_height") {
-      next.max_drop_height = std::max(0.02, p.as_double());
+      next.max_drop_height = std::max(0.0, p.as_double());
     } else if (name == "drop_slope_tan") {
       next.drop_slope_tan = std::max(0.05, p.as_double());
     } else if (name == "drop_lookahead_dist") {

@@ -59,6 +59,8 @@ struct TerrainConfig {
 
   // Slope & drop-off analysis
   double max_slope_deg{22.0};
+  double max_landing_rise{
+      0.115}; // Upward crest support, independent of descent policy.
   double max_drop_height{0.14};
   double drop_slope_tan{0.45};
   double drop_lookahead_dist{0.40};

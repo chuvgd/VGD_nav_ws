@@ -825,7 +825,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
     const int radius = static_cast<int>(std::ceil(.35 * inv_res_xy));
     const float center = .5f * (run.z_bot + run.z_top);
     if (run.z_top - run.z_bot > min_clear || center < rz_f + step_h - res_z ||
-        center > rz_f + cfg.max_drop_height + res_z)
+        center > rz_f + cfg.max_landing_rise + res_z)
       return false;
     std::vector<float> levels;
     for (int x = std::max(0, ix - radius); x <= std::min(nx - 1, ix + radius);
@@ -847,7 +847,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
     auto mid = levels.begin() + levels.size() / 2;
     std::nth_element(levels.begin(), mid, levels.end());
     const float rise = *mid - rz_f;
-    if (rise <= step_h || rise >= cfg.max_drop_height ||
+    if (rise <= step_h || rise >= cfg.max_landing_rise ||
         climb < rise - two_bins || std::abs(*mid - center) > res_z ||
         run.z_top > *mid + step_h)
       return false;
@@ -978,7 +978,7 @@ void solveMultiLayerTraversability(core::VoxelBitboardMap &map,
               cl.count == 1 && near_crest && grade > .12 &&
               grade <= std::tan(cfg.max_slope_deg * M_PI / 180.) &&
               ((std::abs(ref_gz - rz_f) < res_z && rise > step_h &&
-                rise < cfg.max_drop_height &&
+                rise < cfg.max_landing_rise &&
                 run.z_top - run.z_bot <= face.thickness &&
                 climb >= rise - two_bins && plateau(ix, iy, run.z_top)) ||
                (cfg.sparse_beam_evidence &&

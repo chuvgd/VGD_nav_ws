@@ -157,7 +157,7 @@ rog_terrain_perception:
     enable_soft_slope_cost: false
     soft_slope_start_deg: 12.0
     soft_slope_max_cost: 45
-    max_drop_height: 0.115
+    max_drop_height: 0.0  # Block any confirmed downward step, including small lips.
     drop_slope_tan: 0.45
     drop_lookahead_dist: 0.4
     terrain_analysis_max_range: 3.2
