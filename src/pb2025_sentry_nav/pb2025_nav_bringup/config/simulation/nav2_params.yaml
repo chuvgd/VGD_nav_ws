@@ -3,10 +3,12 @@ ign_sim_pointcloud_tool:
     pcd_topic: livox/lidar
     mid360: true
     point_rate: 200000
-    frame_rate: 10
-    slices_per_frame: 8
+    frame_rate: 40
+    slices_per_frame: 2
     scene_reflectivity_pct: 80
     angle_sigma_deg: 0.05
+    range_sigma_near: 0.015
+    range_sigma_far: 0.010
     noise_seed: 360
     # Legacy converter settings below apply only when mid360 is false.
     n_scan: 32
@@ -157,7 +159,7 @@ rog_terrain_perception:
     enable_soft_slope_cost: false
     soft_slope_start_deg: 12.0
     soft_slope_max_cost: 45
-    max_drop_height: 0.0  # Block any confirmed downward step, including small lips.
+    max_drop_height: 0.01  # Block any confirmed downward step, including small lips.
     drop_slope_tan: 0.45
     drop_lookahead_dist: 0.4
     terrain_analysis_max_range: 3.2
