@@ -63,6 +63,8 @@ private:
   int slices_{}, reflectivity_{};
   int packet_rays_{};
   double angle_sigma_{};
+  double range_sigma_near_{}, range_sigma_far_{};
+  bool packet_sent_{};
   std::mt19937 rng_;
   std::normal_distribution<double> normal_;
   uint64_t last_ns_{};

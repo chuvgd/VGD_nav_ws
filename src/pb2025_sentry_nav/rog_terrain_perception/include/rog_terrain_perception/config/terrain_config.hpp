@@ -63,6 +63,8 @@ struct TerrainConfig {
       0.115}; // Upward crest support, independent of descent policy.
   double max_drop_height{0.14};
   double drop_slope_tan{0.45};
+  double structure_memory_sec{0.0};
+  double drop_hold_sec{0.0};
   double drop_lookahead_dist{0.40};
   double terrain_analysis_max_range{3.2};
   int min_body_obs_neighbors{1};

@@ -50,6 +50,7 @@ void VoxelBitboardMap::initialize(const TerrainConfig &config) {
   obs_active_.assign(total_cols, 0);
   obs_sem_.assign(total_cols, static_cast<uint8_t>(SemanticType::UNKNOWN));
   obs_z_.assign(total_cols, 0.0f);
+  drop_until_.assign(total_cols, 0.0);
   ov_confirm_cnt_.assign(total_cols, 0);
   ov_active_.assign(total_cols, 0);
   ov_z_.assign(total_cols, 0.0f);
@@ -73,6 +74,7 @@ void VoxelBitboardMap::reset() {
   std::fill(obs_active_.begin(), obs_active_.end(), uint8_t{0});
   std::fill(obs_sem_.begin(), obs_sem_.end(),
             static_cast<uint8_t>(SemanticType::UNKNOWN));
+  std::fill(drop_until_.begin(), drop_until_.end(), 0.0);
   std::fill(obs_z_.begin(), obs_z_.end(), 0.0f);
   std::fill(ov_confirm_cnt_.begin(), ov_confirm_cnt_.end(), uint8_t{0});
   std::fill(ov_active_.begin(), ov_active_.end(), uint8_t{0});
@@ -208,8 +210,11 @@ void VoxelBitboardMap::clearSelfCylinder(double rx, double ry, double rz) {
         continue;
       }
       const size_t cidx = wx_row + static_cast<size_t>(wrapCoord(gy, ny_));
-      obs_confirm_cnt_[cidx] = 0;
-      obs_active_[cidx] = 0;
+      // The temporal filter expires confirmed lips separately from self hits.
+      if (drop_until_[cidx] == 0.) {
+        obs_confirm_cnt_[cidx] = 0;
+        obs_active_[cidx] = 0;
+      }
 
       const size_t base_idx = cidx * nz_sz;
       uint64_t clear_mask = 0;
@@ -268,6 +273,7 @@ void VoxelBitboardMap::slideWindow(int new_gx, int new_gy, int new_gz) {
     obs_active_[cidx] = 0;
     obs_sem_[cidx] = static_cast<uint8_t>(SemanticType::UNKNOWN);
     obs_z_[cidx] = 0.0f;
+    drop_until_[cidx] = 0.0;
     ov_confirm_cnt_[cidx] = 0;
     ov_active_[cidx] = 0;
     ov_z_[cidx] = 0.0f;

@@ -1,9 +1,9 @@
 #include "rog_terrain_perception/semantics/terrain_projection.hpp"
 
 #include "rog_terrain_perception/semantics/column_features.hpp"
-#include <limits>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "rog_terrain_perception/types/semantic_types.hpp"
 
@@ -72,10 +72,15 @@ void projectTerrain(const core::VoxelBitboardMap &map,
           static_cast<size_t>(ix);
 
       const bool inside_self = (rdx_sq + rdy * rdy) < self_r_sq;
-      bool confirmed_lethal = (!inside_self && raw_obs != 0);
+      const bool recalled = ac.recalled_lip && !map.obs_active_[r_cidx];
+      const float obstacle_z = recalled ? ac.body_z : map.obs_z_[r_cidx];
+      bool confirmed_lethal =
+          raw_obs && (recalled || !inside_self || map.drop_until_[r_cidx] > 0.);
 
       // Post-hysteresis 8-neighbor isolated-speck suppression.
-      if (confirmed_lethal) {
+      // Archived lips already passed the raw spatial filter in three
+      // independent scans. Neighbouring voxels may have since decayed.
+      if (confirmed_lethal && !ac.recalled_lip) {
         int active_nbr_cnt = 0;
         for (int dx = -1; dx <= 1 && active_nbr_cnt < 1; ++dx) {
           const int nix = ix + dx;
@@ -115,11 +120,12 @@ void projectTerrain(const core::VoxelBitboardMap &map,
 
       if (confirmed_lethal) {
         terrain_grid[grid_idx] = 100;
-        const double oz = static_cast<double>(map.obs_z_[r_cidx]);
+        const double oz = obstacle_z;
         obs_pts.emplace_back(cell_wx, cell_wy, oz);
 
         const SemanticType latched =
-            static_cast<SemanticType>(map.obs_sem_[r_cidx]);
+            recalled ? SemanticType::DROP_OFF
+                     : static_cast<SemanticType>(map.obs_sem_[r_cidx]);
         vis_sem = (latched == SemanticType::BODY_OBSTACLE ||
                    latched == SemanticType::DROP_OFF ||
                    latched == SemanticType::STEEP_SLOPE)
@@ -129,7 +135,7 @@ void projectTerrain(const core::VoxelBitboardMap &map,
       } else if (confirmed_overhead) {
         if (ac.has_surface && emit_soft && ac.slope_cost > 0) {
           terrain_grid[grid_idx] = static_cast<int8_t>(ac.slope_cost);
-        } else if (opts.emit_free_cells) {
+        } else if (opts.emit_free_cells && !ac.recalled_beam) {
           terrain_grid[grid_idx] = 0;
         }
         const double ovz = static_cast<double>(map.ov_z_[r_cidx]);
@@ -168,11 +174,14 @@ void projectTerrain(const core::VoxelBitboardMap &map,
         uint8_t flags = ac.from_real_layer && ac.has_surface
                             ? SemanticPoint::MeasuredGround
                             : 0;
+        if ((confirmed_lethal && recalled) ||
+            (confirmed_overhead && ac.recalled_beam))
+          flags |= SemanticPoint::Recalled;
         if (hasFreshHit(map, r_cidx))
           flags |= SemanticPoint::FreshColumn;
         if (sparseVerticalGaps(hits, map.col_free_bits_[r_cidx]))
           flags |= SemanticPoint::RayGap;
-        const float z = confirmed_lethal     ? map.obs_z_[r_cidx]
+        const float z = confirmed_lethal     ? obstacle_z
                         : confirmed_overhead ? map.ov_z_[r_cidx]
                                              : ac.surface_z;
         opts.semantic_points->push_back(

@@ -13,7 +13,8 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
                          double self_filter_radius, bool enable_parallel,
                          const std::vector<SemanticType> &sem_grid,
                          const std::vector<ActiveColumn> &active_cols,
-                         std::vector<uint8_t> &active_obs_grid, double stamp) {
+                         std::vector<uint8_t> &active_obs_grid, double stamp,
+                         double drop_hold_sec) {
   const int nx = map.nx_;
   const int ny = map.ny_;
   const size_t ny_sz = static_cast<size_t>(ny);
@@ -70,6 +71,22 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
         const bool raw_overhead =
             (!inside_self && sem == SemanticType::TUNNEL_OVERHEAD);
 
+        // Ring-indexed history follows the lip as the window slides.
+        // Do not extend a deadline from a held label or a different layer.
+        auto &until = map.drop_until_[r_cidx];
+        const auto &col = active_cols[c_idx];
+        const bool changed_floor =
+            col.has_surface && col.from_real_layer &&
+            std::abs(col.surface_z + .12f - map.obs_z_[r_cidx]) >
+                2 * map.resolution_z_;
+        const bool hold = drop_hold_sec > 0. && until > stamp &&
+                          map.obs_active_[r_cidx] && !changed_floor &&
+                          !raw_overhead && !raw_lethal;
+        if (hold) {
+          active_obs_grid[c_idx] = 1;
+          continue;
+        }
+        until = 0.;
         if (inside_self) {
           map.obs_confirm_cnt_[r_cidx] = 0;
           map.obs_active_[r_cidx] = 0;
@@ -89,6 +106,9 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
           if (map.obs_confirm_cnt_[r_cidx] >= 2) {
             map.obs_active_[r_cidx] = 1;
           }
+          if (sem == SemanticType::DROP_OFF && map.obs_active_[r_cidx] &&
+              drop_hold_sec > 0.)
+            until = stamp + drop_hold_sec;
           map.obs_sem_[r_cidx] = static_cast<uint8_t>(sem);
           map.obs_z_[r_cidx] = (sem == SemanticType::BODY_OBSTACLE)
                                    ? active_cols[c_idx].body_z
@@ -128,7 +148,7 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
           }
         }
 
-        active_obs_grid[c_idx] = map.obs_active_[r_cidx];
+        active_obs_grid[c_idx] = map.obs_active_[r_cidx] || col.recalled_lip;
       }
     }
   };

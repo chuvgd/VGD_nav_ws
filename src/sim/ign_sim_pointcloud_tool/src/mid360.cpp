@@ -30,6 +30,13 @@ void PointCloudConverter::sampleMid360(const sensor_msgs::msg::PointCloud2 & clo
   const uint64_t ns = rclcpp::Time(cloud.header.stamp).nanoseconds();
   const int frequency = hz_ * slices_;
   auto & out = packet_;
+  const auto publish_packet = [&]() {
+    if (!packet_sent_ && out.points.size() > 1) {
+      out.point_num = out.points.size();
+      mid_pub_->publish(out);
+      packet_sent_ = true;
+    }
+  };
   // Bin by simulation time. A missed GPU slice must not shift every
   // subsequent scan or cause a burst of stale points after a reset.
   const uint64_t period = 1000000000ULL / hz_;
@@ -37,10 +44,8 @@ void PointCloudConverter::sampleMid360(const sensor_msgs::msg::PointCloud2 & clo
   const bool reset =
     ns <= last_ns_ || elapsed > period || out.header.frame_id != cloud.header.frame_id;
   if (reset || ns / period != last_ns_ / period) {
-    if (!reset && out.points.size() > 1) {
-      out.point_num = out.points.size();
-      mid_pub_->publish(out);
-    }
+    if (!reset) publish_packet();
+    packet_sent_ = false;
     out.points.clear();
     packet_rays_ = 0;
     out.header = cloud.header;
@@ -76,7 +81,8 @@ void PointCloudConverter::sampleMid360(const sensor_msgs::msg::PointCloud2 & clo
     // Range sigma interpolates the two specified bounds. Noise is applied
     // once, in the sensor frame, before the mounting transform.
     const double range = std::sqrt(d2);
-    const double sigma = 0.02 + 0.01 * std::max(0.0, std::min(1.0, (10.0 - range) / 9.8));
+    const double near_weight = std::max(0.0, std::min(1.0, (10.0 - range) / 9.8));
+    const double sigma = range_sigma_far_ + (range_sigma_near_ - range_sigma_far_) * near_weight;
     const double measured = range + sigma * normal_(rng_);
     if (measured < 0.1 || measured > max_range) continue;
     const double yaw = std::atan2(xyz[1], xyz[0]) + angle_sigma_ * normal_(rng_);
@@ -94,5 +100,7 @@ void PointCloudConverter::sampleMid360(const sensor_msgs::msg::PointCloud2 & clo
     // All ranges in this slice share one instantaneous Gazebo pose.
     p.offset_time = static_cast<uint32_t>(ns - out.timebase);
   }
+  // Emit a full budget immediately. Partial windows flush at the next boundary.
+  if (packet_rays_ == rate_ / hz_) publish_packet();
 }
 }  // namespace ign_sim_pointcloud_tool

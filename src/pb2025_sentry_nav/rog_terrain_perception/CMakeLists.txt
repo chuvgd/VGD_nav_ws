@@ -26,6 +26,7 @@ add_library(rog_terrain_core STATIC
   src/core/voxel_bitboard_map.cpp
   src/core/ray_caster.cpp
   src/pipeline/terrain_pipeline.cpp
+  src/pipeline/structure_memory.cpp
   src/semantics/column_features.cpp
   src/semantics/multi_layer_traversability.cpp
   src/semantics/slope_drop.cpp
@@ -95,6 +96,16 @@ install(
   DIRECTORY include/
   DESTINATION include
 )
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/checks/structure_memory.cpp")
+  ament_add_gtest(test_structure_memory checks/structure_memory.cpp)
+  target_link_libraries(test_structure_memory rog_terrain_core)
+endif()
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/regression/terrain_memory.cpp")
+  ament_add_gtest(test_terrain_memory regression/terrain_memory.cpp)
+  target_link_libraries(test_terrain_memory rog_terrain_core)
+endif()
 
 foreach(test_name IN ITEMS test_voxel_time test_ground_gap test_semantic_evidence)
   if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${test_name}.cpp")

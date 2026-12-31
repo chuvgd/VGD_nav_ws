@@ -101,6 +101,7 @@ public:
   std::vector<uint8_t> obs_active_;
   std::vector<uint8_t> obs_sem_;
   std::vector<float> obs_z_;
+  std::vector<double> drop_until_;
   std::vector<uint8_t> ov_confirm_cnt_;
   std::vector<uint8_t> ov_active_;
   std::vector<float> ov_z_;

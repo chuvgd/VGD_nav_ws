@@ -19,7 +19,7 @@ void applyTemporalFilter(core::VoxelBitboardMap &map, double r_x, double r_y,
                          const std::vector<SemanticType> &sem_grid,
                          const std::vector<ActiveColumn> &active_cols,
                          std::vector<uint8_t> &active_obs_grid,
-                         double stamp = 0.0);
+                         double stamp = 0.0, double drop_hold_sec = 0.0);
 
 } // namespace semantics
 } // namespace rog_terrain_perception

@@ -44,6 +44,12 @@ PointCloudConverter::PointCloudConverter(const rclcpp::NodeOptions & options)
     slices_ = declare_parameter<int>("slices_per_frame", 8);
     reflectivity_ = declare_parameter<int>("scene_reflectivity_pct", 80);
     angle_sigma_ = declare_parameter<double>("angle_sigma_deg", 0.05) * M_PI / 180.0;
+    range_sigma_near_ = declare_parameter<double>("range_sigma_near", 0.03);
+    range_sigma_far_ = declare_parameter<double>("range_sigma_far", 0.02);
+    if (!(std::isfinite(range_sigma_near_) && range_sigma_near_ >= 0.0 &&
+          std::isfinite(range_sigma_far_) && range_sigma_far_ >= 0.0)) {
+      throw std::invalid_argument("MID360 range sigmas must be finite and nonnegative");
+    }
     rng_.seed(declare_parameter<int>("noise_seed", 360));
     if (
       (reflectivity_ != 10 && reflectivity_ != 80) ||

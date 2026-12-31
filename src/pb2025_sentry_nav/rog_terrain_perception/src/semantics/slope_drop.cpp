@@ -235,12 +235,15 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
   const double z = top.surface_z;
   const double dz = cfg.resolution_z > 0 ? cfg.resolution_z : res;
   const bool any_step = cfg.max_drop_height == 0.;
-  const double tolerance =
-      any_step ? 2 * dz : std::min(.5 * cfg.max_drop_height, 2 * dz);
+  const double max_slope_tan = std::tan(cfg.max_slope_deg * M_PI / 180.0);
   const auto height = [](const ActiveColumn &c) {
     return c.has_surface ? c.surface_z : c.observed_z;
   };
   const auto lowerPatch = [&](int u, int v, double lower) {
+    // A small configured minimum must not force a large measured landing
+    // to agree to sub-voxel precision. Keep the minimum for every vote.
+    const double scale = z - lower >= 3 * dz ? z - lower : cfg.max_drop_height;
+    const double tolerance = any_step ? 2 * dz : std::min(.5 * scale, 2 * dz);
     int support = 0;
     for (int i = std::max(0, u - 1); i <= std::min(nx - 1, u + 1); ++i)
       for (int j = std::max(0, v - 1); j <= std::min(ny - 1, v + 1); ++j) {
@@ -261,28 +264,59 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
       if (!dx && !dy)
         continue;
       const double norm = dx && dy ? std::sqrt(2.) : 1.;
+      const double step_d = res * norm;
       const double along = ((wx - sensor.x) * dx + (wy - sensor.y) * dy) / norm;
       const bool outward = shadow && along > 0;
       const double limit =
-          outward ? std::max(cfg.drop_lookahead_dist,
-                             std::min(cfg.terrain_analysis_max_range,
-                                      along + cfg.drop_lookahead_dist))
-                  : cfg.drop_lookahead_dist;
-      for (int k = 1; k * res * norm <= limit; ++k) {
+          outward
+              ? std::max(
+                    cfg.drop_lookahead_dist,
+                    std::min(cfg.terrain_analysis_max_range,
+                             // A deep landing can lie farther behind
+                             // the lip than the sensor is in front.
+                             along * std::max(1., cfg.z_lower_margin / above) +
+                                 cfg.drop_lookahead_dist))
+              : cfg.drop_lookahead_dist;
+      // Detect a genuine continuous downward ramp behind the candidate lip
+      // using consistent multi-step descent (minimum of 1-step & 2-step grades
+      // above ~6 deg). Flat plateaus with LiDAR noise stay at 0.0, preserving
+      // full-range 150mm cliff shadow detection while rejecting 15-20 deg ramps.
+      double ramp_descent_tan = 0.0;
+      {
+        const int bx1 = x - dx, by1 = y - dy;
+        const int bx2 = x - 2 * dx, by2 = y - 2 * dy;
+        if (bx1 >= 0 && bx1 < nx && by1 >= 0 && by1 < ny && bx2 >= 0 &&
+            bx2 < nx && by2 >= 0 && by2 < ny) {
+          const auto &c1 = cols[bx1 * ny + by1];
+          const auto &c2 = cols[bx2 * ny + by2];
+          if (c1.has_surface && !c1.has_body_obs && c2.has_surface &&
+              !c2.has_body_obs) {
+            const double g1 = (height(c1) - z) / step_d;
+            const double g2 = (height(c2) - height(c1)) / step_d;
+            const double gmin = std::min(g1, g2);
+            if (gmin > 0.10 && std::max(g1, g2) <= max_slope_tan * 1.25)
+              ramp_descent_tan = gmin;
+          }
+        }
+      }
+      int gap_cells = 0;
+      for (int k = 1; k * step_d <= limit; ++k) {
         const int u = x + k * dx, v = y + k * dy;
         if (u < 0 || u >= nx || v < 0 || v >= ny)
           break;
         const auto &c = cols[u * ny + v];
         if (c.has_body_obs || (c.has_overhead && !c.has_surface))
           break;
-        if (!c.has_surface && !c.observed)
+        if (!c.has_surface && !c.observed) {
+          ++gap_cells;
           continue;
-        const double lower = height(c), drop = z - lower, dist = k * res * norm;
+        }
+        const double lower = height(c), drop = z - lower, dist = k * step_d;
         if (drop <= 0 || drop < cfg.max_drop_height)
           break;
-        // Below the reliable multi-voxel grade regime, require two
-        // distinct terraces. Compare the jump with local variation on
-        // both sides, including along the fall line (reject ramps).
+        // Below the reliable multi-voxel grade regime, reject 1-voxel floor
+        // noise unless max_drop_height == 0 explicitly requests two-terrace
+        // small-step detection.
         if (any_step && (drop < 2 * dz || drop < dist * cfg.drop_slope_tan) &&
             dist <= cfg.drop_lookahead_dist) {
           const auto level = [&](int a, int b, double ref) {
@@ -303,18 +337,22 @@ bool isDropEdge(int x, int y, int nx, int ny, double res, double wx, double wy,
           }
           if (drop < 2 * dz)
             break;
+        } else if (drop < 2 * dz) {
+          break;
         }
         const bool direct = dist <= cfg.drop_lookahead_dist &&
                             drop >= dist * cfg.drop_slope_tan;
         // Similar triangles: the ray grazing the lip meets the lower
-        // plane after along * drop / above. Only the visible remainder
-        // counts toward the configured lookahead and grade limits.
+        // plane after along * drop / above. Reject sparse scan gaps on a
+        // continuous navigable ramp where backward grade already explains drop.
         bool occluded = false;
-        if (outward && k >= 3) {
+        if (outward && k >= 3 && gap_cells >= 2) {
+          const double residual_drop = drop - ramp_descent_tan * dist;
           const double visible = dist - along * drop / above;
-          occluded = visible >= -res - along * dz / above &&
+          occluded = residual_drop >= cfg.max_drop_height &&
+                     visible >= -res - along * dz / above &&
                      visible <= cfg.drop_lookahead_dist &&
-                     drop >= visible * cfg.drop_slope_tan;
+                     drop >= std::max(0.0, visible) * cfg.drop_slope_tan;
         }
         if ((direct || occluded) && lowerPatch(u, v, lower)) {
           if (++votes >= 2 || occluded)
@@ -765,13 +803,36 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
             const double d2 = rx * rx + ry * ry;
             if (d2 < self_r_sq || d2 > terrain_max_r_sq)
               continue;
+            // Only bridge a strict 1-cell break between two OPPOSITE lip cells
+            // at matching height; never dilate arbitrary 2-neighbor specks.
+            const double lip_tol =
+                std::min(z_quantum, cfg.max_drop_height * .5);
+            bool opposite_bridge = false;
+            constexpr int kPairs[4][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}};
+            for (const auto &pr : kPairs) {
+              const int ax = ix - pr[0], ay = iy - pr[1];
+              const int bx = ix + pr[0], by = iy + pr[1];
+              if (ax < 0 || ax >= nx || ay < 0 || ay >= ny || bx < 0 ||
+                  bx >= nx || by < 0 || by >= ny)
+                continue;
+              const size_t ia = static_cast<size_t>(ax) * ny_sz + ay;
+              const size_t ib = static_cast<size_t>(bx) * ny_sz + by;
+              if (scratch.denoise_buf[ia] && scratch.denoise_buf[ib] &&
+                  std::abs(active_cols[idx].surface_z -
+                           active_cols[ia].surface_z) <= lip_tol &&
+                  std::abs(active_cols[idx].surface_z -
+                           active_cols[ib].surface_z) <= lip_tol) {
+                opposite_bridge = true;
+                break;
+              }
+            }
+            if (opposite_bridge) {
+              sem_grid[idx] = target_sem;
+              active_cols[idx].slope_cost = 0;
+            }
+            continue;
           }
-          // Zero policy: tolerate noise between independently detected
-          // lips, but never fill across even a small measured step.
-          const double lip_tolerance =
-              cfg.max_drop_height > 0.
-                  ? std::min(z_quantum, cfg.max_drop_height * .5)
-                  : (candidate ? z_quantum : 0.);
+          const double lip_tolerance = z_quantum;
           int nbr_same = 0;
           for (int dx = -1; dx <= 1; ++dx) {
             const int nix = ix + dx;
@@ -795,10 +856,7 @@ void classifySlopeDrop(int nx, int ny, int origin_gx, int origin_gy,
                 ++nbr_same;
             }
           }
-          if (!candidate && nbr_same >= min_nbrs) {
-            sem_grid[idx] = target_sem;
-            active_cols[idx].slope_cost = 0;
-          } else if (candidate && nbr_same < min_nbrs) {
+          if (nbr_same < min_nbrs) {
             sem_grid[idx] = active_cols[idx].has_overhead
                                 ? SemanticType::TUNNEL_OVERHEAD
                                 : SemanticType::SURFACE;

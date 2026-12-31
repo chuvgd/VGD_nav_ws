@@ -54,7 +54,7 @@ point_lio:
       imu_en: True
       extrinsic_est_en: False                           # for aggressive motion, set this variable False
       imu_time_inte: 0.005                              # = 1 / frequency of IMU
-      lidar_time_inte: 0.1
+      lidar_time_inte: 0.025  # 40 Hz MID360 packets
       satu_acc: 30.0                                    # the saturation value of IMU's acceleration. not related to the units
       satu_gyro: 35.0                                   # the saturation value of IMU's angular velocity. not related to the units
       acc_norm: 9.81                                    # 1.0 for g as unit, 9.81 for m/s^2 as unit of the IMU's acceleration
@@ -138,7 +138,7 @@ rog_terrain_perception:
     window_size_y: 10.0
     window_size_z: 1.5
     z_lower_margin: 0.8
-    l_hit: 36
+    l_hit: 22  # 1-hit from unknown (0->22>=20) preserves sparse ground/steps; 2-hit from ray-cleared air (-15->7->29) rejects flying specks.
     l_miss_ray: 18
     l_min: -15
     l_max: 45
@@ -159,9 +159,11 @@ rog_terrain_perception:
     enable_soft_slope_cost: false
     soft_slope_start_deg: 12.0
     soft_slope_max_cost: 45
-    max_drop_height: 0.01  # Block any confirmed downward step, including small lips.
+    max_drop_height: 0.10  # Detect 150mm steps reliably while rejecting LiDAR noise & ramps.
     drop_slope_tan: 0.45
     drop_lookahead_dist: 0.4
+    structure_memory_sec: 120.0  # Long-term memory for confirmed overhead beams in odom.
+    drop_hold_sec: 0.35  # Maintain confirmed lips across brief occlusions.
     terrain_analysis_max_range: 3.2
     min_body_obs_neighbors: 2
     max_data_range: 10.0

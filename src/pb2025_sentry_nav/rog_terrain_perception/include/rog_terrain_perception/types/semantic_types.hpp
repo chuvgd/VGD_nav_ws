@@ -23,7 +23,12 @@ struct SemanticPoint {
   int8_t cost;
   uint8_t occupied_bins;
   uint8_t flags;
-  enum Flag : uint8_t { MeasuredGround = 1, FreshColumn = 2, RayGap = 4 };
+  enum Flag : uint8_t {
+    MeasuredGround = 1,
+    FreshColumn = 2,
+    RayGap = 4,
+    Recalled = 8
+  };
 };
 static_assert(sizeof(SemanticPoint) == 32, "PointCloud2 layout");
 

@@ -4,6 +4,7 @@
 #include <Eigen/Dense>
 #include <array>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "rog_terrain_perception/config/terrain_config.hpp"
@@ -78,6 +79,18 @@ private:
     uint32_t gen{0};
   };
 
+  // Odom cell keys survive ring-buffer reuse. Only independent, measured
+  // structures can enter the archive. Reprojection never renews an entry.
+  struct Structure {
+    int gx{}, gy{};
+    SemanticType kind{};
+    float floor{}, bottom{};
+    double last_hit{};
+    unsigned votes{};
+  };
+  std::unordered_map<uint64_t, Structure> structures_;
+  void observeStructures(double stamp, double rx, double ry, double rz);
+  void recallStructures(double stamp);
   TerrainConfig config_;
   core::VoxelBitboardMap map_;
 

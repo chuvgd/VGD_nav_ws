@@ -119,6 +119,11 @@ TerrainConfig loadTerrainConfig(rclcpp::Node &node) {
   cfg.drop_slope_tan =
       std::max(0.05, node.declare_parameter<double>("drop_slope_tan",
                                                     cfg.drop_slope_tan));
+  cfg.structure_memory_sec = std::clamp(
+      node.declare_parameter<double>("structure_memory_sec", cfg.structure_memory_sec), 0., 600.);
+  cfg.drop_hold_sec = std::clamp(
+      node.declare_parameter<double>("drop_hold_sec", cfg.drop_hold_sec), 0.,
+      2.);
   cfg.drop_lookahead_dist = std::max(
       cfg.resolution, node.declare_parameter<double>("drop_lookahead_dist",
                                                      cfg.drop_lookahead_dist));
@@ -240,6 +245,10 @@ bool applyRuntimeParameterUpdates(const std::vector<rclcpp::Parameter> &params,
       next.max_drop_height = std::max(0.0, p.as_double());
     } else if (name == "drop_slope_tan") {
       next.drop_slope_tan = std::max(0.05, p.as_double());
+    } else if (name == "structure_memory_sec") {
+      next.structure_memory_sec = std::clamp(p.as_double(), 0., 600.);
+    } else if (name == "drop_hold_sec") {
+      next.drop_hold_sec = std::clamp(p.as_double(), 0., 2.);
     } else if (name == "drop_lookahead_dist") {
       next.drop_lookahead_dist = std::max(next.resolution, p.as_double());
     } else if (name == "terrain_analysis_max_range") {

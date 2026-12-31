@@ -56,7 +56,10 @@ struct ActiveColumn {
   uint8_t has_body_obs{0};
   uint8_t has_overhead{0};
   uint8_t slope_cost{0}; // Soft traversal cost 0..99 (0 = flat/none)
-  bool observed{false};
+  ActiveColumn() : observed(false), recalled_lip(false), recalled_beam(false) {}
+  bool observed : 1;
+  bool recalled_lip : 1; // Projection only. body_z stores its marker height.
+  bool recalled_beam : 1;
 };
 
 // Microsecond stage timing snapshot for online diagnostics and offline bench.

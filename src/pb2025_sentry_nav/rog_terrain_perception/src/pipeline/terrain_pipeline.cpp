@@ -115,7 +115,7 @@ void checkSparseSupport(const core::VoxelBitboardMap &map,
 void TerrainPipeline::initialize(const TerrainConfig &config) {
   config_ = config;
   map_.initialize(config_);
-  multi_layer_scratch_.views.clear();
+  structures_.clear();
   slope_scratch_.previous_ground.clear();
 
   const size_t total_cols =
@@ -165,6 +165,7 @@ void TerrainPipeline::initialize(const TerrainConfig &config) {
 void TerrainPipeline::updateRuntimeConfig(const TerrainConfig &config) {
   config_ = config;
   map_.updateConfig(config_);
+  structures_.clear();
   slope_scratch_.previous_ground.clear();
 }
 
@@ -182,7 +183,7 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
   // Reset cleanly on backward timestamp jumps (rosbag replay / restart).
   if (has_last_stamp_ && input.stamp_sec + 1e-3 < last_stamp_sec_) {
     map_.reset();
-    multi_layer_scratch_.views.clear();
+    structures_.clear();
     time_origin_sec_ = input.stamp_sec;
     time_origin_set_ = true;
     has_published_ = false;
@@ -365,10 +366,16 @@ bool TerrainPipeline::processCloud(const TerrainPipelineInput &input,
     checkSparseSupport(map_, sem_grid_, active_cols_, config_,
                        multi_layer_scratch_);
 
+  if (config_.structure_memory_sec > 0.) {
+    observeStructures(input.stamp_sec, r_x, r_y, r_z);
+    recallStructures(input.stamp_sec);
+  }
+
   // Stage 5: 2-frame Schmitt-trigger temporal hysteresis.
-  semantics::applyTemporalFilter(
-      map_, r_x, r_y, config_.self_filter_radius, config_.enable_parallel,
-      sem_grid_, active_cols_, active_obs_grid_, input.stamp_sec);
+  semantics::applyTemporalFilter(map_, r_x, r_y, config_.self_filter_radius,
+                                 config_.enable_parallel, sem_grid_,
+                                 active_cols_, active_obs_grid_,
+                                 input.stamp_sec, config_.drop_hold_sec);
 
   if (!will_publish)
     return false;
