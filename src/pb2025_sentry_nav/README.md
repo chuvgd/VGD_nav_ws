@@ -53,11 +53,13 @@ https://github.com/user-attachments/assets/ae4c19a0-4c73-46a0-95bd-909734da2a42
     ├── pb2025_sentry_nav                   # 本仓库功能包描述文件
     ├── pb_omni_pid_pursuit_controller      # 路径跟踪控制器
     ├── point_lio                           # 里程计
-    ├── pointcloud_to_laserscan             # 将 terrain_map 转换为 laserScan 类型以表示障碍物（仅 SLAM 模式启动）
+    ├── pointcloud_to_laserscan             # 将 rog_terrain/obstacle_points 转换为 laserScan 类型以表示障碍物（仅 SLAM 模式启动）
+    ├── rog_terrain_perception              # ROG 地形感知
+    ├── nav2_rog_terrain_costmap_plugin      # Nav2 的 ROG 地形代价地图层
     ├── sensor_scan_generation              # 点云相关坐标变换
     ├── small_gicp_relocalization           # 重定位
-    ├── terrain_analysis                    # 距车体 4m 范围内地形分析，将障碍物离地高度写入 PointCloud intensity
-    └── terrain_analysis_ext                # 车体 4m 范围外地形分析，将障碍物离地高度写入 PointCloud intensity
+    ├── terrain_analysis                    # 【旧版，默认不启动】距车体 4m 范围内地形分析，将障碍物离地高度写入 PointCloud intensity
+    └── terrain_analysis_ext                # 【旧版，默认不启动】车体 4m 范围外地形分析，将障碍物离地高度写入 PointCloud intensity
     ```
 
 ## 2. Quick Start
@@ -214,7 +216,7 @@ use_robot_state_pub:=True
 | 🤖 🖥️ | `map` | 要加载的地图文件的完整路径。默认路径自动基于 `world` 参数构建 | string | 仿真: [rmuc_2025.yaml](./pb2025_nav_bringup/map/simulation/rmuc_2025.yaml); 实车: 自动填充 |
 | 🤖 🖥️ | `prior_pcd_file` | 要加载的先验 pcd 文件的完整路径。默认路径自动基于 `world` 参数构建 | string | 仿真: [rmuc_2025.pcd](./pb2025_nav_bringup//pcd/reality/); 实车: 自动填充 |
 | 🤖 🖥️ | `params_file` | 用于所有启动节点的 ROS2 参数文件的完整路径 | string | 仿真: [nav2_params.yaml](./pb2025_nav_bringup/config/simulation/nav2_params.yaml); 实车: [nav2_params.yaml](./pb2025_nav_bringup/config/reality/nav2_params.yaml) |
-| 🤖🖥️ | `rviz_config_file` | 要使用的 RViz 配置文件的完整路径 | string | [nav2_default_view.rviz](./pb2025_nav_bringup/rviz/nav2_default_view.rviz) |
+| 🤖🖥️ | `rviz_config_file` | 要使用的 RViz 配置文件的完整路径 | string | 🤖 [nav2_default_view.rviz](./pb2025_nav_bringup/rviz/nav2_default_view.rviz)<br>🖥️ [nav2_simulation_rog_view.rviz](./pb2025_nav_bringup/rviz/nav2_simulation_rog_view.rviz) |
 | 🤖 🖥️ | `autostart` | 自动启动 nav2 栈 | bool | True |
 | 🤖 🖥️ | `use_composition` | 是否使用 Composable Node 形式启动 | bool | True |
 | 🤖 🖥️ | `use_respawn` | 如果节点崩溃，是否重新启动。本参数仅 `use_composition:=False` 时有效 | bool | False |

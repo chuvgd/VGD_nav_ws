@@ -18,7 +18,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
@@ -35,7 +35,6 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
-    use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
 
     # Variables
     lifecycle_nodes = ["map_saver"]
@@ -86,12 +85,6 @@ def generate_launch_description():
         "log_level", default_value="info", description="log level"
     )
 
-    declare_use_terrain_analysis_cmd = DeclareLaunchArgument(
-        "use_terrain_analysis",
-        default_value="true",
-        description="Build the map from terrain_map_ext",
-    )
-
     start_map_saver_server_cmd = Node(
         package="nav2_map_server",
         executable="map_saver_server",
@@ -125,13 +118,7 @@ def generate_launch_description():
         parameters=[configured_params],
         arguments=["--ros-args", "--log-level", log_level],
         remappings=[
-            # 建图输入：实车用 terrain_map_ext，仿真用 Rog 感知输出的
-            # obstacle_points（由参数里的 min_height/max_height 裁剪高度带）。
-            ("cloud_in", PythonExpression([
-                "'terrain_map_ext' if '",
-                use_terrain_analysis,
-                "' in ('true', 'True', '1') else 'rog_terrain/obstacle_points'",
-            ])),
+            ("cloud_in", "rog_terrain/obstacle_points"),
             ("scan", "obstacle_scan"),
         ],
     )
@@ -201,7 +188,6 @@ def generate_launch_description():
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
-    ld.add_action(declare_use_terrain_analysis_cmd)
 
     # Running Map Saver Server
     ld.add_action(start_map_saver_server_cmd)

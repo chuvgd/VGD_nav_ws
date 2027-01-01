@@ -21,7 +21,7 @@ from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDesc
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, TextSubstitution
-from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetRemap
+from launch_ros.actions import Node, SetParameter
 from launch_ros.descriptions import ParameterFile
 from nav2_common.launch import RewrittenYaml
 
@@ -42,6 +42,7 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     use_composition = LaunchConfiguration("use_composition")
     use_respawn = LaunchConfiguration("use_respawn")
+    use_rog_terrain_perception = LaunchConfiguration("use_rog_terrain_perception")
     rviz_config_file = LaunchConfiguration("rviz_config_file")
     use_rviz = LaunchConfiguration("use_rviz")
 
@@ -120,6 +121,12 @@ def generate_launch_description():
         description="Whether to use composed bringup",
     )
 
+    declare_use_rog_terrain_perception_cmd = DeclareLaunchArgument(
+        "use_rog_terrain_perception",
+        default_value="True",
+        description="Start the ROG terrain perception node",
+    )
+
     declare_use_respawn_cmd = DeclareLaunchArgument(
         "use_respawn",
         default_value="False",
@@ -147,21 +154,6 @@ def generate_launch_description():
         parameters=[configured_params],
     )
 
-    start_rog_terrain_perception_cmd = GroupAction(
-        actions=[
-            PushRosNamespace(namespace=namespace),
-            SetRemap("/tf", "tf"),
-            SetRemap("/tf_static", "tf_static"),
-            Node(
-                package="rog_terrain_perception",
-                executable="rog_terrain_perception_node",
-                name="rog_terrain_perception",
-                output="screen",
-                parameters=[configured_params],
-            ),
-        ],
-    )
-
     rviz_cmd = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(launch_dir, "rviz_launch.py")),
         condition=IfCondition(use_rviz),
@@ -183,8 +175,8 @@ def generate_launch_description():
             "params_file": params_file,
             "autostart": autostart,
             "use_composition": use_composition,
+            "use_rog_terrain_perception": use_rog_terrain_perception,
             "use_respawn": use_respawn,
-            "use_terrain_analysis": "False",
         }.items(),
     )
 
@@ -212,10 +204,10 @@ def generate_launch_description():
     ld.add_action(declare_rviz_config_file_cmd)
     ld.add_action(declare_use_rviz_cmd)
     ld.add_action(declare_use_respawn_cmd)
+    ld.add_action(declare_use_rog_terrain_perception_cmd)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(start_velodyne_convert_tool)
-    ld.add_action(start_rog_terrain_perception_cmd)
     ld.add_action(bringup_cmd)
     ld.add_action(joy_teleop_cmd)
     ld.add_action(GroupAction(actions=[SetParameter("use_sim_time", use_sim_time), rviz_cmd]))

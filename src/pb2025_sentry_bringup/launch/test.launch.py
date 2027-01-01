@@ -60,6 +60,7 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration("use_rviz")
     use_composition = LaunchConfiguration("use_composition")
     use_respawn = LaunchConfiguration("use_respawn")
+    use_rog_terrain_perception = LaunchConfiguration("use_rog_terrain_perception")
     log_level = LaunchConfiguration("log_level")
 
     configured_params = ParameterFile(
@@ -154,6 +155,12 @@ def generate_launch_description():
         description="Whether to use composed bringup",
     )
 
+    declare_use_rog_terrain_perception_cmd = DeclareLaunchArgument(
+        "use_rog_terrain_perception",
+        default_value="True",
+        description="Start the ROG terrain perception node",
+    )
+
     declare_use_respawn_cmd = DeclareLaunchArgument(
         "use_respawn",
         default_value="True",
@@ -211,6 +218,7 @@ def generate_launch_description():
             "use_robot_state_pub": "False",
             "use_rviz": "False",
             "use_composition": use_composition,
+            "use_rog_terrain_perception": use_rog_terrain_perception,
             "use_respawn": use_respawn,
         }.items(),
     )
@@ -266,6 +274,7 @@ def generate_launch_description():
     ld.add_action(declare_use_rviz_cmd)
     ld.add_action(declare_use_composition_cmd)
     ld.add_action(declare_use_respawn_cmd)
+    ld.add_action(declare_use_rog_terrain_perception_cmd)
     ld.add_action(declare_log_level_cmd)
 
     # Add the actions to launch all of the navigation nodes

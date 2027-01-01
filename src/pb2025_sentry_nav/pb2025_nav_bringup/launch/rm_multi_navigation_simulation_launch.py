@@ -52,6 +52,7 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     rviz_config_file = LaunchConfiguration("rviz_config")
     use_rviz = LaunchConfiguration("use_rviz")
+    use_rog_terrain_perception = LaunchConfiguration("use_rog_terrain_perception")
     log_settings = LaunchConfiguration("log_settings", default="true")
 
     # Declare the launch arguments
@@ -86,8 +87,16 @@ def generate_launch_description():
 
     declare_rviz_config_file_cmd = DeclareLaunchArgument(
         "rviz_config",
-        default_value=os.path.join(bringup_dir, "rviz", "nav2_default_view.rviz"),
+        default_value=os.path.join(
+            bringup_dir, "rviz", "nav2_simulation_rog_view.rviz"
+        ),
         description="Full path to the RVIZ config file to use.",
+    )
+
+    declare_use_rog_terrain_perception_cmd = DeclareLaunchArgument(
+        "use_rog_terrain_perception",
+        default_value="True",
+        description="Start the ROG terrain perception node",
     )
 
     declare_use_rviz_cmd = DeclareLaunchArgument(
@@ -112,16 +121,6 @@ def generate_launch_description():
                 ),
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(
-                        os.path.join(launch_dir, "rviz_launch.py")
-                    ),
-                    condition=IfCondition(use_rviz),
-                    launch_arguments={
-                        "namespace": TextSubstitution(text=robot_name),
-                        "rviz_config": rviz_config_file,
-                    }.items(),
-                ),
-                IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(
                         os.path.join(
                             bringup_dir, "launch", "rm_navigation_simulation_launch.py"
                         )
@@ -129,10 +128,12 @@ def generate_launch_description():
                     launch_arguments={
                         "namespace": robot_name,
                         "map": map_yaml_file,
+                        "use_rog_terrain_perception": use_rog_terrain_perception,
                         "use_sim_time": "True",
                         "params_file": params_file,
                         "autostart": autostart,
-                        "use_rviz": "False",
+                        "use_rviz": use_rviz,
+                        "rviz_config_file": rviz_config_file,
                         "headless": "False",
                         "x_pose": TextSubstitution(text=str(init_pose["x"])),
                         "y_pose": TextSubstitution(text=str(init_pose["y"])),
@@ -156,6 +157,7 @@ def generate_launch_description():
     ld.add_action(declare_map_yaml_cmd)
     ld.add_action(declare_params_file_cmd)
     ld.add_action(declare_use_rviz_cmd)
+    ld.add_action(declare_use_rog_terrain_perception_cmd)
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_rviz_config_file_cmd)
 

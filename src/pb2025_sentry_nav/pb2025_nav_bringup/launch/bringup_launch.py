@@ -50,7 +50,7 @@ def generate_launch_description():
     use_composition = LaunchConfiguration("use_composition")
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
-    use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
+    use_rog_terrain_perception = LaunchConfiguration("use_rog_terrain_perception")
 
     # Create our own temporary YAML files that include substitutions
     param_substitutions = {"use_sim_time": use_sim_time, "yaml_filename": map_yaml_file}
@@ -137,10 +137,10 @@ def generate_launch_description():
         "log_level", default_value="info", description="log level"
     )
 
-    declare_use_terrain_analysis_cmd = DeclareLaunchArgument(
-        "use_terrain_analysis",
+    declare_use_rog_terrain_perception_cmd = DeclareLaunchArgument(
+        "use_rog_terrain_perception",
         default_value="True",
-        description="Whether to start terrain_analysis and terrain_analysis_ext",
+        description="Start the ROG terrain perception node",
     )
 
     # Specify the actions
@@ -169,7 +169,6 @@ def generate_launch_description():
                     "autostart": autostart,
                     "use_respawn": use_respawn,
                     "params_file": params_file,
-                    "use_terrain_analysis": use_terrain_analysis,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -187,7 +186,6 @@ def generate_launch_description():
                     "use_composition": use_composition,
                     "use_respawn": use_respawn,
                     "container_name": "nav2_container",
-                    "use_terrain_analysis": use_terrain_analysis,
                 }.items(),
             ),
             IncludeLaunchDescription(
@@ -202,7 +200,7 @@ def generate_launch_description():
                     "use_composition": use_composition,
                     "use_respawn": use_respawn,
                     "container_name": "nav2_container",
-                    "use_terrain_analysis": use_terrain_analysis,
+                    "use_rog_terrain_perception": use_rog_terrain_perception,
                 }.items(),
             ),
         ]
@@ -226,7 +224,7 @@ def generate_launch_description():
     ld.add_action(declare_use_composition_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
-    ld.add_action(declare_use_terrain_analysis_cmd)
+    ld.add_action(declare_use_rog_terrain_perception_cmd)
 
     # Add the actions to launch all of the navigation nodes
     ld.add_action(bringup_cmd_group)

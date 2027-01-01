@@ -120,54 +120,62 @@ sensor_scan_generation:
     max_sync_skew: 0.05               # 点云与里程计实际配对时间戳允许的最大差值
     transform_timeout: 0.05           # 每次 TF 查询的墙钟等待上限，0.0 表示立即查询
 
-terrain_analysis:
+rog_terrain_perception:
   ros__parameters:
-    scanVoxelSize: 0.05                 # 点云下采样
-    decayTime: 0.5                      # 点云时间差阈值 大于则不会被处理
-    noDecayDis: 0.0                     # 点云距离阈值 小于该阈值不考虑时间差
-    clearingDis: 0.0                    # 该距离外的点会被清除
-    useSorting: True                    # 这个参数开起来就能上坡了；如果 use_sorting,那么就以周围点中的分位点作为地面点，否则以最低点作为地面点；周围其余点相对于地面点的高度作为通过代价，所以对于坡面，有的点的代价是正，有的是负，就相互抵消了；不要与 consider_drop 同时开启，计算上会有冲突
-    quantileZ: 0.2                      # useful if use_sorting is enabled.
-    considerDrop: False                 # 考虑凹下去的地面,开启则将相对于地面点的高度取绝对值
-    limitGroundLift: False
-    maxGroundLift: 0.3
-    clearDyObs: True                    # 清除动态物体的话，有动态物体走过的地方就走不了了
-    minDyObsDis: 0.3                    # 以下参数都是在 clear_dy_obs 的情况下才有用的
-    minDyObsAngle: 0.0
-    minDyObsRelZ: -0.3
-    absDyObsRelZThre: 0.2
-    minDyObsVFOV: -28.0
-    maxDyObsVFOV: 33.0
-    minDyObsPointNum: 1
-    noDataObstacle: False               # treat no data as obstacle
-    noDataBlockSkipNum: 0
-    minBlockPointNum: 10
-    vehicleHeight: 0.5                  # 小于车辆高度的点才会进行处理
-    voxelPointUpdateThre: 100
-    voxelTimeUpdateThre: 1.0
-    minRelZ: -1.5                       # min_rel_z 以及 max_rel_z 限制了有效点云点的Z值范围，用于对天花板和地板进行处理
-    maxRelZ: 0.5
-    disRatioZ: 0.2                      # Z 值的最大最小范围由这两个值决定，但是并不等于这两个值，是有一个比例关系的，距离机器人越远，限定范围就越大，这其中考虑了坡度
-
-terrain_analysis_ext:
-  ros__parameters:
-    scanVoxelSize: 0.1
-    decayTime: 0.2
-    noDecayDis: 0.0
-    clearingDis: 20.0
-    useSorting: true
-    quantileZ: 0.2
-    vehicleHeight: 1.0
-    voxelPointUpdateThre: 100
-    voxelTimeUpdateThre: 2.0
-    lowerBoundZ: -1.5
-    upperBoundZ: 0.5
-    disRatioZ: 0.2
-    checkTerrainConn: False
-    terrainUnderVehicle: -0.75
-    terrainConnThre: 0.5
-    ceilingFilteringThre: 2.0
-    localTerrainMapRadius: 4.0
+    use_sim_time: false
+    cloud_topic: registered_scan
+    terrain_grid_topic: rog_terrain/terrain_grid
+    obstacle_topic: rog_terrain/obstacle_points
+    ground_topic: rog_terrain/ground_points
+    overhead_topic: rog_terrain/overhead_points
+    layer_type_topic: rog_terrain/layer_type
+    semantic_topic: rog_terrain/semantic_points
+    odom_frame: odom
+    sensor_frame: front_mid360
+    robot_frame: base_footprint
+    tf_timeout: 0.1
+    publish_rate: 25.0
+    resolution: 0.05
+    resolution_z: 0.025
+    window_size_x: 10.0
+    window_size_y: 10.0
+    window_size_z: 1.5
+    z_lower_margin: 0.8
+    l_hit: 22  # 1-hit from unknown (0->22>=20) preserves sparse ground/steps; 2-hit from ray-cleared air (-15->7->29) rejects flying specks.
+    l_miss_ray: 18
+    l_min: -15
+    l_max: 45
+    l_occ_thresh: 20
+    ground_decay_keep: 6.0
+    ground_decay_clear: 12.0
+    body_decay_keep: 0.35
+    body_decay_clear: 0.85
+    min_clearance: 0.08
+    robot_height: 0.20
+    clearance_margin: 0.005  # Extra headroom above the folded body.
+    column_gap_fill: 0.15
+    step_height_thresh: 0.075
+    tunnel_gap_max_dist: 2.0
+    sparse_beam_evidence: true
+    normal_gap_max_dist: 0.5
+    max_slope_deg: 22.0
+    enable_soft_slope_cost: false
+    soft_slope_start_deg: 12.0
+    soft_slope_max_cost: 45
+    max_drop_height: 0.10  # Detect 150mm steps reliably while rejecting LiDAR noise & ramps.
+    drop_slope_tan: 0.45
+    drop_lookahead_dist: 0.4
+    structure_memory_sec: 120.0  # Long-term memory for confirmed overhead beams in odom.
+    drop_hold_sec: 0.35  # Maintain confirmed lips across brief occlusions.
+    terrain_analysis_max_range: 3.2
+    min_body_obs_neighbors: 2
+    max_data_range: 10.0
+    self_filter_radius: 0.4
+    self_filter_height: 0.5
+    enable_raycasting: true
+    enable_parallel: true
+    emit_free_cells: false
+    semantic_rate: 50.0
 
 fake_vel_transform:
   ros__parameters:
@@ -201,12 +209,8 @@ pointcloud_to_laserscan:
   ros__parameters:
     use_sim_time: False
     target_frame: base_footprint
-    # ROGMap/ROG obstacle_points is PointXYZ (x/y/z only). Height/range/angle
-    # still apply; intensity limits only apply if the cloud has intensity.
     min_height: -0.5
     max_height: 6.0
-    min_intensity: 0.1
-    max_intensity: 2.0
     angle_min: -3.1415926                   # -M_PI/2
     angle_max: 3.1415926                    # M_PI/2
     angle_increment: 0.00872665             # M_PI/360.0
@@ -417,34 +421,15 @@ local_costmap:
       resolution: 0.05
       # robot_radius: 0.38
       footprint : "[[0.3,0.3],[0.3,-0.3],[-0.3,-0.3],[-0.3,0.3]]"
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
-      intensity_voxel_layer:
-        plugin: pb_nav2_costmap_2d::IntensityVoxelLayer
+      plugins: ["static_layer", "rog_terrain_layer", "inflation_layer"]
+      rog_terrain_layer:
+        plugin: "nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
         enabled: true
-        track_unknown_space: true
+        terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
+        transform_tolerance: 0.25
+        max_data_range: 5.0
+        observation_timeout: 2.0
         footprint_clearing_enabled: true
-        publish_voxel_map: false
-        combination_method: 1
-        mark_threshold: 0
-        origin_z: 0.0
-        unknown_threshold: 5
-        z_resolution: 0.05
-        z_voxels: 16
-        min_obstacle_height: 0.0
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.1
-        max_obstacle_intensity: 2.0
-        observation_sources: terrain_map
-        terrain_map:
-          data_type: PointCloud2
-          # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
-          # It doesn't need to start with '/'
-          topic: <robot_namespace>/terrain_map
-          sensor_frame: front_mid360
-          min_obstacle_height: 0.0
-          max_obstacle_height: 2.0
-          obstacle_max_range: 5.0
-          obstacle_min_range: 0.2
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
@@ -466,34 +451,15 @@ global_costmap:
       footprint : "[[0.3,0.3],[0.3,-0.3],[-0.3,-0.3],[-0.3,0.3]]"
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
-      intensity_voxel_layer:
-        plugin: pb_nav2_costmap_2d::IntensityVoxelLayer
+      plugins: ["static_layer", "rog_terrain_layer", "inflation_layer"]
+      rog_terrain_layer:
+        plugin: "nav2_rog_terrain_costmap_plugin::RogTerrainLayer"
         enabled: true
-        track_unknown_space: true
+        terrain_grid_topic: "<robot_namespace>/rog_terrain/terrain_grid"
+        transform_tolerance: 0.25
+        max_data_range: 10.0
+        observation_timeout: 2.0
         footprint_clearing_enabled: true
-        publish_voxel_map: false
-        combination_method: 1
-        mark_threshold: 0
-        origin_z: 0.0
-        unknown_threshold: 5
-        z_resolution: 0.05
-        z_voxels: 16
-        min_obstacle_height: 0.0
-        max_obstacle_height: 2.0
-        min_obstacle_intensity: 0.1
-        max_obstacle_intensity: 2.0
-        observation_sources: terrain_map_ext
-        terrain_map_ext:
-          data_type: PointCloud2
-          # '<robot_namespace>' keyword shall be replaced with 'namespace' where user defined.
-          # It doesn't need to start with '/'
-          topic: <robot_namespace>/terrain_map_ext
-          sensor_frame: front_mid360
-          min_obstacle_height: 0.0
-          max_obstacle_height: 2.0
-          obstacle_max_range: 10.0
-          obstacle_min_range: 0.2
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True

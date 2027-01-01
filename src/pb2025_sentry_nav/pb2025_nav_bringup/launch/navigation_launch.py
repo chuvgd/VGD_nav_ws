@@ -38,7 +38,7 @@ def generate_launch_description():
     container_name_full = (namespace, "/", container_name)
     use_respawn = LaunchConfiguration("use_respawn")
     log_level = LaunchConfiguration("log_level")
-    use_terrain_analysis = LaunchConfiguration("use_terrain_analysis")
+    use_rog_terrain_perception = LaunchConfiguration("use_rog_terrain_perception")
 
     lifecycle_nodes = [
         "controller_server",
@@ -115,29 +115,17 @@ def generate_launch_description():
         "log_level", default_value="info", description="log level"
     )
 
-    declare_use_terrain_analysis_cmd = DeclareLaunchArgument(
-        "use_terrain_analysis",
+    declare_use_rog_terrain_perception_cmd = DeclareLaunchArgument(
+        "use_rog_terrain_perception",
         default_value="True",
-        description="Whether to start terrain_analysis and terrain_analysis_ext",
+        description="Start the ROG terrain perception node",
     )
 
-    start_terrain_analysis_cmd = Node(
-        condition=IfCondition(use_terrain_analysis),
-        package="terrain_analysis",
-        executable="terrainAnalysis",
-        name="terrain_analysis",
-        output="screen",
-        respawn=use_respawn,
-        respawn_delay=2.0,
-        arguments=["--ros-args", "--log-level", log_level],
-        parameters=[configured_params],
-    )
-
-    start_terrain_analysis_ext_cmd = Node(
-        condition=IfCondition(use_terrain_analysis),
-        package="terrain_analysis_ext",
-        executable="terrainAnalysisExt",
-        name="terrain_analysis_ext",
+    start_rog_terrain_perception_cmd = Node(
+        condition=IfCondition(use_rog_terrain_perception),
+        package="rog_terrain_perception",
+        executable="rog_terrain_perception_node",
+        name="rog_terrain_perception",
         output="screen",
         respawn=use_respawn,
         respawn_delay=2.0,
@@ -375,10 +363,9 @@ def generate_launch_description():
     ld.add_action(declare_container_name_cmd)
     ld.add_action(declare_use_respawn_cmd)
     ld.add_action(declare_log_level_cmd)
-    ld.add_action(declare_use_terrain_analysis_cmd)
+    ld.add_action(declare_use_rog_terrain_perception_cmd)
     # Add the actions to launch all of the navigation nodes
-    ld.add_action(start_terrain_analysis_cmd)
-    ld.add_action(start_terrain_analysis_ext_cmd)
+    ld.add_action(start_rog_terrain_perception_cmd)
     ld.add_action(load_nodes)
     ld.add_action(load_composable_nodes)
 

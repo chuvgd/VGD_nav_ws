@@ -53,11 +53,13 @@ This project is based on the [NAV2 Navigation Framework](https://github.com/ros-
     ├── pb2025_sentry_nav                   # This repository's package description
     ├── pb_omni_pid_pursuit_controller      # Path tracking controller
     ├── point_lio                           # Odometry
-    ├── pointcloud_to_laserscan             # Convert terrain_map to LaserScan type to represent obstacles (only launched in SLAM mode)
+    ├── pointcloud_to_laserscan             # Convert rog_terrain/obstacle_points to LaserScan type to represent obstacles (only launched in SLAM mode)
+    ├── rog_terrain_perception              # ROG terrain perception
+    ├── nav2_rog_terrain_costmap_plugin      # ROG costmap layer for Nav2
     ├── sensor_scan_generation              # Point cloud related coordinate transformation
     ├── small_gicp_relocalization           # Localization
-    ├── terrain_analysis                    # Terrain analysis within a 4m range of the vehicle, writing obstacle height above ground into the PointCloud intensity field.
-    └── terrain_analysis_ext                # Terrain analysis beyond a 4m range of the vehicle, writing obstacle height above ground into the PointCloud intensity field.
+    ├── terrain_analysis                    # [legacy] Terrain analysis within a 4m range of the vehicle, writing obstacle height above ground into the PointCloud intensity field.
+    └── terrain_analysis_ext                # [legacy] Terrain analysis beyond a 4m range of the vehicle, writing obstacle height above ground into the PointCloud intensity field.
     ```
 
 ## 2. Quick Start
@@ -216,7 +218,7 @@ Launch arguments are largely common to both simulation and physical robot. Howev
 | 🤖 🖥️ | `map` | Full path to map file to load. The path is constructed based on the `world` parameter | string | Simulation: [rmuc_2025.yaml](./pb2025_nav_bringup/map/simulation/rmuc_2025.yaml); Reality: AUTO_FILL |
 | 🤖 🖥️ | `prior_pcd_file` | Full path to prior pcd file to load. The path is constructed based on the `world` parameter | string | Simulation: [rmuc_2025.pcd](./pb2025_nav_bringup//pcd/reality/); Reality: AUTO_FILL |
 | 🤖 🖥️ | `params_file` | Full path to the ROS2 parameters file to use for all launched nodes | string | Simulation: [nav2_params.yaml](./pb2025_nav_bringup/config/simulation/nav2_params.yaml); Reality: [nav2_params.yaml](./pb2025_nav_bringup/config/reality/nav2_params.yaml) |
-| 🤖🖥️ | `rviz_config_file` | Full path to the RViz config file to use | string | [nav2_default_view.rviz](./pb2025_nav_bringup/rviz/nav2_default_view.rviz) |
+| 🤖🖥️ | `rviz_config_file` | Full path to the RViz config file to use | string | 🤖 [nav2_default_view.rviz](./pb2025_nav_bringup/rviz/nav2_default_view.rviz)<br>🖥️ [nav2_simulation_rog_view.rviz](./pb2025_nav_bringup/rviz/nav2_simulation_rog_view.rviz) |
 | 🤖 🖥️ | `autostart` | Automatically startup the nav2 stack | bool | True |
 | 🤖 🖥️ | `use_composition` | Whether to use composed bringup | bool | True |
 | 🤖 🖥️ | `use_respawn` | Whether to respawn if a node crashes. Applied when composition is disabled. | bool | False |
